@@ -1,0 +1,229 @@
+import io
+import json
+import os
+import sqlite3
+from contextlib import closing
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+from typing import Literal
+from urllib.parse import urlsplit
+
+from dotenv import load_dotenv
+from fastapi import FastAPI, File, Form, HTTPException, Request
+from fastapi.responses import JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from PIL import Image
+from pydantic import BaseModel, Field
+
+from . import providers
+from .catalog import ROOT, STYLES, catalog_db
+from .matching import SUBJECTS, WORDS, local_tags, match, sanitized, visual
+from .poems import POEMS, select_poems
+
+load_dotenv(ROOT / ".env", encoding="utf-8-sig")
+db = catalog_db(POEMS, visual)
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+Provider = Literal["openai", "qwen"]
+LIMIT = max(0, int(os.getenv("DAILY_CALL_LIMIT") or 0))
+COUNTER = Path(os.getenv("STUDIO_DATA") or ROOT / "data/private") / "usage.sqlite3"
+ALLOWED = set(
+    ("127.0.0.1", "localhost", "::1", *os.getenv("STUDIO_HOSTS", "").split(","))
+)
+MAX = 21 * 1024 * 1024
+
+
+def estimate(provider, usage):
+    prefix = provider.upper()
+    budget = Decimal(os.getenv(prefix + "_DAILY_BUDGET") or "0")
+    prices = {
+        k: Decimal(os.getenv(f"{prefix}_{k.upper()}_ESTIMATE") or "0")
+        for k in ("vision", "image")
+    }
+    total = sum(usage[k] * price for k, price in prices.items())
+    return dict(
+        currency="USD" if provider == "openai" else "CNY",
+        budget=budget,
+        spent=total,
+        **prices,
+    )
+
+
+def counts(provider, kind=None):
+    COUNTER.parent.mkdir(exist_ok=True, parents=True)
+    with closing(sqlite3.connect(COUNTER)) as con, con:
+        con.execute(
+            "CREATE TABLE IF NOT EXISTS calls (day TEXT,provider TEXT, kind TEXT,n INTEGER,PRIMARY KEY(day,provider,kind))"
+        )
+        con.execute("BEGIN IMMEDIATE")
+        key = (date.today().isoformat(), provider)
+        row = {"vision": 0, "image": 0}
+        row.update(
+            con.execute("SELECT kind,n FROM calls WHERE day=? AND provider=?", key)
+        )
+        if kind:
+            if LIMIT and sum(row.values()) >= LIMIT:
+                raise HTTPException(
+                    429, "已达到本服务商今日调用上限。可继续使用本地模式。"
+                )
+            cost = estimate(provider, row)
+            if cost["budget"] > 0:
+                if min(cost["vision"], cost["image"]) <= 0:
+                    raise HTTPException(400, "启用预算后请先配置两种任务的单次估价。")
+                if cost["spent"] + cost[kind] > cost["budget"]:
+                    raise HTTPException(429, "预计超过本服务商今日预算，已暂停新请求。")
+            con.execute(
+                "INSERT INTO calls VALUES(?,?,?,1) ON CONFLICT DO UPDATE SET n=n+1",
+                (*key, kind),
+            )
+            row[kind] += 1
+        return row
+
+
+@app.middleware("http")
+async def guard(request: Request, call_next):
+    origin = request.headers.get("origin")
+    if request.url.hostname not in ALLOWED or (
+        origin and urlsplit(origin).netloc != request.headers.get("host")
+    ):
+        return JSONResponse({"detail": "请从个人站点访问。"}, 403)
+    if request.method == "POST":
+        if request.headers.get("x-studio") != "1":
+            return JSONResponse({"detail": "请从工作台发起请求。"}, 403)
+        length = request.headers.get("content-length", "")
+        if not length.isdigit() or int(length) > MAX:
+            return JSONResponse({"detail": "请上传 20 MB 以内的照片。"}, 413)
+    result = await call_next(request)
+    if request.url.path.startswith("/api/"):
+        result.headers["Cache-Control"] = "no-store"
+    result.headers["X-Content-Type-Options"] = "nosniff"
+    result.headers["X-Frame-Options"] = "DENY"
+    result.headers["Referrer-Policy"] = "no-referrer"
+    return result
+
+
+@app.get("/api/settings")
+def settings():
+    response = {}
+    for key, c in providers.settings().items():
+        usage = counts(key)
+        response[key] = dict(
+            label=c["label"],
+            vision=c["vision"],
+            image=c["image"],
+            ready=bool(c["key"]),
+            usage=usage,
+            cost=estimate(key, usage),
+            limit=LIMIT,
+        )
+    return response
+
+
+@app.get("/api/catalog")
+def catalog():
+    return {
+        "works": [json.loads(r[0]) for r in db.execute("SELECT info FROM works")],
+        "styles": [
+            dict(
+                id=k,
+                name=v[0],
+                cover=f"/art/{v[1]}.jpg" if isinstance(v[1], int) else f"/art/{k}.svg",
+                note=v[2],
+            )
+            for k, v in STYLES.items()
+        ],
+        "subjects": list(SUBJECTS),
+        "poems": POEMS,
+    }
+
+
+def photo(data):
+    try:
+        if len(data) > 20 * 1024 * 1024:
+            raise ValueError
+        return sanitized(data)
+    except (ValueError, OSError, Image.DecompressionBombError, SyntaxError):
+        raise HTTPException(
+            400, "无法读取图片。请使用 20 MB、4800 万像素以内的 JPG、PNG 或 WebP。"
+        )
+
+
+@app.post("/api/analyze")
+async def analyze(
+    file: bytes = File(), provider: Literal["local", "openai", "qwen"] = Form("local")
+):
+    im = photo(file)
+    v = visual(im)
+    tags, focus = [], [0.5, 0.5]
+    model = "本地光色与构图"
+    if provider != "local":
+        cfg = providers.selected(provider)
+        counts(provider, "vision")
+        tags, focus = await providers.analyze(cfg, im)
+        model = cfg["vision"]
+    return dict(
+        features=v,
+        tags=list(dict.fromkeys(tags + local_tags(v))),
+        focus=focus,
+        model=model,
+        provider=provider,
+    )
+
+
+class Features(BaseModel):
+    colors: list[int] = Field(min_length=27, max_length=27)
+    values: list[int] = Field(min_length=16, max_length=16)
+    lines: list[int] = Field(min_length=16, max_length=16)
+
+
+class Query(BaseModel):
+    features: Features
+    tags: list[str] = Field(max_length=25)
+    subject: str = ""
+    style: str = "auto"
+    language: Literal["auto", "zh", "ja", "en", "fr", "none"] = "auto"
+
+
+@app.post("/api/recommend")
+def recommend(query: Query):
+    if query.style != "auto" and query.style not in STYLES:
+        raise HTTPException(400, "未知画风。")
+    tags = set(query.tags).intersection(WORDS)
+    if query.subject:
+        tags = set(SUBJECTS.get(query.subject, "").split()).union(
+            tags.intersection(("宁静", "明亮", "暖光", "暗调", "清冷", "蓝色"))
+        )
+    return dict(
+        match=match(db, query.features.model_dump(), tags, query.style),
+        **select_poems(db, tags, query.language),
+    )
+
+
+@app.post("/api/paint")
+async def paint(
+    file: bytes = File(),
+    provider: Provider = Form(),
+    work_id: int = Form(),
+    style: str = Form(),
+):
+    cfg = providers.selected(provider)
+    row = db.execute("SELECT info FROM works WHERE id=?", (work_id,)).fetchone()
+    work = json.loads(row[0]) if row else None
+    if (work and work["style"] != style) or (
+        not work and (work_id or style not in STYLES)
+    ):
+        raise HTTPException(400, "参考画作与流派不匹配，请重新选择。")
+    im = photo(file)
+    counts(provider, "image")
+    output = await providers.edit(provider, cfg, im, work, style)
+    try:
+        with Image.open(io.BytesIO(output)) as result:
+            mime = Image.MIME[result.format]
+            result.verify()
+    except (OSError, KeyError, ValueError, Image.DecompressionBombError, SyntaxError):
+        raise HTTPException(502, "服务返回了损坏的图像，已保留上一版。")
+    return Response(output, media_type=mime)
+
+
+if (ROOT / "out/index.html").is_file():
+    app.mount("/", StaticFiles(directory=ROOT / "out", html=True))

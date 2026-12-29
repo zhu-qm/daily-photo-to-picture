@@ -1,0 +1,341 @@
+"use client";
+import { useEffect, useState, useRef } from "react";
+import {
+  BookOpen,
+  Check,
+  ExternalLink,
+  ImagePlus,
+  Trash2,
+  X,
+} from "lucide-react";
+import {
+  type Artwork,
+  type Entry,
+  type Provider,
+  type Settings,
+  historyList,
+  forget,
+  modes,
+} from "./studio";
+
+export function useImage(file?: Blob) {
+  const [url, set] = useState<string>();
+  useEffect(() => {
+    if (!file) {
+      set(undefined);
+      return;
+    }
+    const s = URL.createObjectURL(file);
+    set(s);
+    return () => URL.revokeObjectURL(s);
+  }, [file]);
+  return url;
+}
+export function Modal({
+  title,
+  close,
+  children,
+  wide = false,
+}: {
+  title: string;
+  close: () => void;
+  children: React.ReactNode;
+  wide?: boolean;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    let d = ref.current!;
+    d.showModal();
+    return () => d.close();
+  }, []);
+  return (
+    <dialog
+      className={wide ? "wide" : ""}
+      ref={ref}
+      onCancel={close}
+      aria-label={title}
+      onClick={(e) => {
+        if (e.target === ref.current) close();
+      }}
+    >
+      <div className="dialog-body">
+        <div className="title-row">
+          <h2>{title}</h2>
+          <button className="icon" aria-label="关闭" onClick={close}>
+            <X />
+          </button>
+        </div>
+        {children}
+      </div>
+    </dialog>
+  );
+}
+export function Detail({
+  work,
+  reason,
+  close,
+}: {
+  work: Artwork;
+  reason?: string;
+  close: () => void;
+}) {
+  const [full, set] = useState(false);
+  return (
+    <Modal wide title={work.title} close={close}>
+      <div className={"detail " + (full ? "expanded" : "")}>
+        <button
+          className="detail-art"
+          onClick={() => set(!full)}
+          aria-label="放大或还原原作"
+        >
+          <img src={work.src} alt={work.original} />
+        </button>
+        <section>
+          <span className="subdued">
+            {work.movement} · {work.date}
+          </span>
+          <p className="foreign">{work.original}</p>
+          {reason && (
+            <>
+              <h3>为什么匹配这幅画</h3>
+              <p>{reason}</p>
+            </>
+          )}
+          <h3>画法观察</h3>
+          <p>{work.brush}</p>
+          <h3>认识画家 · {work.author}</h3>
+          <p>{work.bio}</p>
+          <small>{work.artist}</small>
+          <a target="_blank" rel="noreferrer" href={work.link}>
+            {work.museum} · 查看馆藏 <ExternalLink size={14} />
+          </a>
+        </section>
+      </div>
+    </Modal>
+  );
+}
+export const providerNames = {
+  local: "本地体验",
+  openai: "OpenAI",
+  qwen: "通义千问",
+};
+export function SelectProvider({
+  value,
+  settings,
+  onChange,
+  role,
+}: {
+  value: Provider;
+  settings?: Settings;
+  onChange: (v: Provider) => void;
+  role: "vision" | "image";
+}) {
+  return (
+    <select
+      aria-label={role === "image" ? "转绘模型" : "分析模型"}
+      value={value}
+      onChange={(e) => onChange(e.target.value as Provider)}
+    >
+      <option value="local">
+        {role === "image" ? "本地笔触预览" : "本地光色分析"}
+      </option>
+      {settings &&
+        (["openai", "qwen"] as const).map((id) => (
+          <option key={id} disabled={!settings[id].ready} value={id}>
+            {providerNames[id]} ·{" "}
+            {settings[id].ready ? settings[id][role] : "未配置"}
+          </option>
+        ))}
+    </select>
+  );
+}
+export function SettingsDialog({
+  settings,
+  vision,
+  image,
+  pick,
+  close,
+}: {
+  settings?: Settings;
+  vision: Provider;
+  image: Provider;
+  pick: (k: "vision" | "image", v: Provider) => void;
+  close: () => void;
+}) {
+  return (
+    <Modal title="模型设置" close={close}>
+      <p>
+        本地体验仅用图像算法模拟笔触。云端分析和转绘会把处理后的照片发给所选服务，费用由你的模型账号承担。
+      </p>
+      <div className="options">
+        <label>
+          画面分析
+          <SelectProvider
+            role="vision"
+            value={vision}
+            onChange={(v) => pick("vision", v)}
+            settings={settings}
+          />
+        </label>
+        <label>
+          艺术转绘
+          <SelectProvider
+            role="image"
+            value={image}
+            onChange={(v) => pick("image", v)}
+            settings={settings}
+          />
+        </label>
+      </div>
+      {settings &&
+        Object.values(settings).map((c) => {
+          let calls = c.usage.vision + c.usage.image;
+          return (
+            <div className="provider" key={c.label}>
+              <strong>{c.label}</strong>
+              <span>{c.ready ? "已配置" : "未配置"}</span>
+              <small>
+                今日分析 {c.usage.vision} 次 · 转绘 {c.usage.image} 次 ·{" "}
+                {c.limit ? "每日上限 " + c.limit + " 次" : "未设次数上限"}
+              </small>
+              {!!c.limit && calls >= 0.8 * c.limit && (
+                <b>
+                  {calls >= c.limit ? "今日已达上限" : "今日调用次数接近上限"}
+                </b>
+              )}
+              {c.cost?.vision > 0 && c.cost?.image > 0 && (
+                <small>
+                  今日估算 {c.cost.spent} {c.cost.currency}
+                  {c.cost.budget > 0 ? " · 预算 " + c.cost.budget : ""}
+                </small>
+              )}
+              {c.cost?.budget > 0 && c.cost.spent >= c.cost.budget * 0.8 && (
+                <b>今日估算费用已达到预算的 80% 或以上</b>
+              )}
+            </div>
+          );
+        })}
+      <p className="subdued">
+        将项目中的 .env.example 复制为 .env，填写 OPENAI_API_KEY 或
+        DASHSCOPE_API_KEY，重启后端并刷新。百炼可填写业务空间 ID。用
+        DAILY_CALL_LIMIT
+        设置每家服务的每日调用上限。次数含失败请求，实际费用以服务商账单为准。
+      </p>
+      <button className="primary full" onClick={close}>
+        <Check size={17} />
+        完成
+      </button>
+    </Modal>
+  );
+}
+function GalleryItem({
+  entry,
+  open,
+  remove,
+}: {
+  entry: Entry;
+  open: () => void;
+  remove: () => void;
+}) {
+  const url = useImage(entry.thumb);
+  const name =
+    entry.mode === "poster"
+      ? entry.poem?.title || "无诗海报"
+      : entry.paint
+        ? entry.paint.work?.title || "流派转绘"
+        : "转绘草稿";
+  return (
+    <article className="item">
+      <button onClick={open} className="thumb">
+        <img alt={name} src={url} />
+      </button>
+      <div>
+        <button onClick={open} className="gallery-name">
+          {name}
+          <small>
+            {modes[entry.mode]} ·{" "}
+            {new Date(entry.time).toLocaleString("zh-CN", {
+              month: "numeric",
+              day: "numeric",
+              hour: "2-digit",
+              minute: "2-digit",
+            })}
+          </small>
+        </button>
+        <button className="icon" aria-label="删除作品" onClick={remove}>
+          <Trash2 size={17} />
+        </button>
+      </div>
+    </article>
+  );
+}
+export function Gallery({
+  open,
+  upload,
+  close,
+  fail,
+}: {
+  open: (entry: Entry) => void;
+  upload: () => void;
+  close: () => void;
+  fail: (e: unknown) => void;
+}) {
+  const [rows, set] = useState<Entry[]>(),
+    [deleting, del] = useState<Entry>();
+  useEffect(() => {
+    historyList().then(set).catch(fail);
+  }, []);
+  return (
+    <main className="inner gallery">
+      <div className="title-row">
+        <h1>我的画廊</h1>
+        <button className="primary" onClick={upload}>
+          <ImagePlus size={17} />
+          新建作品
+        </button>
+      </div>
+      <p>
+        作品与草稿仅存于当前浏览器。清除网站数据将同时移除它们，请及时下载重要作品。
+      </p>
+      {rows?.length === 0 && (
+        <div className="empty">
+          <BookOpen size={40} strokeWidth={1.25} />
+          <h2>还没有收藏的作品</h2>
+          <button onClick={close}>返回创作空间</button>
+        </div>
+      )}
+      <div className="items">
+        {rows?.map((e) => (
+          <GalleryItem
+            key={e.id}
+            entry={e}
+            open={() => open(e)}
+            remove={() => del(e)}
+          />
+        ))}
+      </div>
+      {deleting && (
+        <Modal title="删除这件作品？" close={() => del(undefined)}>
+          <p>此操作无法撤销，其他版本仍会保留。</p>
+          <div className="actions">
+            <button onClick={() => del(undefined)}>取消</button>
+            <button
+              className="primary"
+              onClick={async () => {
+                try {
+                  await forget(deleting);
+                  set(rows?.filter((e) => e.id !== deleting.id));
+                  del(undefined);
+                } catch (e) {
+                  fail(e);
+                }
+              }}
+            >
+              确认删除
+            </button>
+          </div>
+        </Modal>
+      )}
+    </main>
+  );
+}

@@ -1,0 +1,12 @@
+*
+!package.json
+!package-lock.json
+!requirements.txt
+!tsconfig.json
+!next.config.mjs
+!app/
+!public/
+!server/
+**/.env*
+**/__pycache__
+**/*.pyc

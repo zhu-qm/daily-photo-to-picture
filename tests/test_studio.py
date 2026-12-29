@@ -1,0 +1,251 @@
+import base64
+import json
+import tempfile
+import unittest
+from io import BytesIO
+from pathlib import Path
+from unittest.mock import patch
+
+import httpx
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from server import main
+from server.catalog import NOTES, ROOT, STYLES
+from server.matching import jpeg, sanitized
+
+
+class Studio(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.client = TestClient(
+            main.app, base_url="http://127.0.0.1:8766", headers={"x-studio": "1"}
+        )
+        self.addCleanup(self.client.close)
+        p = patch.object(main, "COUNTER", Path(self.tmp.name) / "calls.sqlite3")
+        p.start()
+        self.addCleanup(p.stop)
+        env = patch.dict(
+            "os.environ",
+            {
+                "OPENAI_API_KEY": "test-only-placeholder",
+                "DASHSCOPE_API_KEY": "test-only-placeholder",
+            },
+            clear=False,
+        )
+        env.start()
+        self.addCleanup(env.stop)
+        self.file = {
+            "file": (
+                "lake.jpg",
+                (ROOT / "public/samples/lake.jpg").read_bytes(),
+                "image/jpeg",
+            )
+        }
+        self.analysis = self.client.post("/api/analyze", files=self.file).json()
+
+    def recommendation(self, **query):
+        r = self.client.post("/api/recommend", json={**self.analysis, **query})
+        self.assertEqual(200, r.status_code)
+        return r.json()
+
+    def test_works_and_poems(self):
+        data = self.client.get("/api/catalog").json()
+        self.assertEqual(len(data["works"]), len(NOTES))
+        self.assertEqual(len(data["styles"]), 8)
+        self.assertEqual(
+            set(p["lang"] for p in data["poems"]), {"zh", "en", "fr", "ja"}
+        )
+        for item in data["works"]:
+            self.assertTrue(item["link"].startswith("https://"))
+            self.assertTrue(item["bio"] and item["brush"])
+            with Image.open(ROOT / "public" / item["src"][1:]) as im:
+                im.verify()
+
+    def test_independence_and_language(self):
+        r = self.recommendation(subject="湖光山色")
+        self.assertEqual(r["match"]["id"], 131335)
+        self.assertEqual(r["poems"][0], "autumn")
+        self.assertEqual(
+            self.recommendation(subject="湖光山色", style="baroque")["poems"],
+            r["poems"],
+        )
+        for language in ["zh", "ja", "fr", "en"]:
+            p = self.recommendation(language=language, subject="湖光山色")
+            self.assertEqual(p["match"], r["match"])
+            self.assertTrue(p["poems"])
+            self.assertTrue(
+                all(
+                    item["lang"] == language
+                    for item in main.POEMS
+                    if item["id"] in p["poems"]
+                )
+            )
+        self.assertEqual([], self.recommendation(language="none")["poems"])
+        self.assertEqual([], self.recommendation(language="ja", tags=["几何"])["poems"])
+        self.assertTrue(self.recommendation(language="ja", tags=["宁静"])["broadened"])
+
+    def test_all_scene_style_pairs(self):
+        for name, subject in [
+            ("lake", "自然风光"),
+            ("street", "城市街景"),
+            ("portrait", "人物"),
+            ("cat", "宠物"),
+            ("food", "美食"),
+            ("architecture", "建筑"),
+            ("flowers", "生活静物"),
+        ]:
+            f = (ROOT / f"public/samples/{name}.jpg").read_bytes()
+            a = self.client.post(
+                "/api/analyze", files={"file": (name + ".jpg", f)}
+            ).json()
+            for style in STYLES:
+                m = self.recommendation(**a, style=style, subject=subject)["match"]
+                self.assertEqual(m["style"], style)
+                if style == "retro":
+                    self.assertIsNone(m["id"])
+                else:
+                    self.assertEqual(NOTES[m["id"]][2], style)
+        self.assertEqual(0, main.counts("openai")["vision"])
+
+    def test_photo_checks(self):
+        self.assertEqual(
+            400,
+            self.client.post(
+                "/api/analyze", files={"file": ("wrong.jpg", b"not an image")}
+            ).status_code,
+        )
+        buf = BytesIO()
+        im = Image.new("RGB", (100, 200), "red")
+        exif = Image.Exif()
+        exif[274] = 6
+        exif[270] = "private"
+        im.save(buf, "JPEG", exif=exif)
+        cleaned = sanitized(buf.getvalue())
+        self.assertEqual(cleaned.size, (200, 100))
+        self.assertNotIn(b"private", jpeg(cleaned))
+        self.assertEqual(
+            403,
+            self.client.post(
+                "/api/analyze",
+                files=self.file,
+                headers={"Origin": "https://example.org"},
+            ).status_code,
+        )
+
+    def test_limits_and_no_keys(self):
+        self.assertNotIn("test-only-placeholder", self.client.get("/api/settings").text)
+        with patch.object(main, "LIMIT", 1):
+            main.counts("openai", "image")
+            r = self.client.post(
+                "/api/analyze", files=self.file, data={"provider": "openai"}
+            )
+            self.assertEqual(429, r.status_code)
+            self.assertEqual(main.counts("qwen")["image"], 0)
+        with patch.dict("os.environ", {}, clear=True):
+            self.assertEqual(
+                400,
+                self.client.post(
+                    "/api/analyze", files=self.file, data={"provider": "qwen"}
+                ).status_code,
+            )
+
+    def test_daily_budget_reservations(self):
+        with patch.dict(
+            "os.environ",
+            {
+                "OPENAI_VISION_ESTIMATE": "0.007",
+                "OPENAI_IMAGE_ESTIMATE": "0.8",
+                "OPENAI_DAILY_BUDGET": "0.807",
+            },
+        ):
+            main.counts("openai", "vision")
+            main.counts("openai", "image")
+            r = self.client.post(
+                "/api/analyze", files=self.file, data={"provider": "openai"}
+            )
+            self.assertEqual(429, r.status_code)
+            self.assertEqual(main.counts("openai")["vision"], 1)
+            self.assertEqual(main.counts("qwen")["image"], 0)
+
+    def test_two_providers_actual_payloads(self):
+        sent = []
+
+        async def capture(_client, url, **options):
+            sent.append((url, options))
+            if "completions" in url:
+                payload = {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": json.dumps(
+                                    {
+                                        "tags": ["湖水", "unknown", "山峰"],
+                                        "focus": [0.2, 0.8],
+                                    }
+                                )
+                            }
+                        }
+                    ]
+                }
+            else:
+                payload = {
+                    "data": [
+                        {"b64_json": base64.b64encode(self.file["file"][1]).decode()}
+                    ]
+                }
+            return httpx.Response(200, json=payload, request=httpx.Request("POST", url))
+
+        with patch("httpx.AsyncClient.post", capture):
+            for provider in ["openai", "qwen"]:
+                r = self.client.post(
+                    "/api/analyze", data={"provider": provider}, files=self.file
+                )
+                self.assertEqual(200, r.status_code, r.text[:80])
+                self.assertEqual([0.2, 0.8], r.json()["focus"])
+                self.assertNotIn("unknown", r.json()["tags"])
+                r = self.client.post(
+                    "/api/paint",
+                    files=self.file,
+                    data=dict(work_id=131335, provider=provider, style="ink"),
+                )
+                self.assertEqual(r.status_code, 200, r.content[:80])
+                self.assertEqual(r.content, self.file["file"][1])
+        self.assertEqual(len(sent), 4)
+        self.assertTrue(sent[1][0].endswith("/images/edits"))
+        self.assertEqual(len(sent[1][1]["files"]), 2)
+        self.assertIn("江南春霭", sent[1][1]["data"]["prompt"])
+        qwen = sent[3][1]["json"]
+        self.assertEqual(qwen["response_format"], "b64_json")
+        self.assertEqual(len(qwen["image"]), 2)
+        for number, field in enumerate(sent[1][1]["files"]):
+            self.assertEqual(
+                field[1][1], base64.b64decode(qwen["image"][number].split(",")[1])
+            )
+        self.assertNotEqual(*qwen["image"])
+
+    def test_errors_no_automatic_retry(self):
+        r = self.client.post(
+            "/api/paint",
+            files=self.file,
+            data=dict(work_id=131335, provider="qwen", style="retro"),
+        )
+        self.assertEqual(400, r.status_code)
+        response = httpx.Response(
+            401,
+            json={"message": "private"},
+            request=httpx.Request("POST", "https://example.org"),
+        )
+        with patch("httpx.AsyncClient.post", return_value=response) as request:
+            r = self.client.post(
+                "/api/analyze", files=self.file, data={"provider": "qwen"}
+            )
+            self.assertEqual(502, r.status_code)
+            self.assertNotIn("private", r.text)
+            request.assert_awaited_once()
+        self.assertEqual(0, main.counts("openai")["vision"])
+
+
+if __name__ == "__main__":
+    unittest.main()

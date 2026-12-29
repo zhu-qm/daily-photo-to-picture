@@ -1,0 +1,226 @@
+import { openDB } from "idb";
+
+export type Mode = "paint" | "poster";
+export type Provider = "local" | "openai" | "qwen";
+export type Service = {
+  label: string;
+  ready: boolean;
+  vision: string;
+  image: string;
+  usage: { vision: number; image: number };
+  cost: {
+    currency: string;
+    spent: number;
+    vision: number;
+    image: number;
+    budget: number;
+  };
+  limit: number;
+};
+export type Settings = Record<"openai" | "qwen", Service>;
+export type Artwork = {
+  id: number;
+  style: string;
+  title: string;
+  original: string;
+  author: string;
+  artist: string;
+  museum: string;
+  date: string;
+  link: string;
+  src: string;
+  brush: string;
+  bio: string;
+  movement: string;
+};
+export type Style = { id: string; name: string; cover: string; note: string };
+export type Poem = {
+  id: string;
+  lang: string;
+  title: string;
+  author: string;
+  link: string;
+  verse: string;
+};
+export type Catalog = {
+  works: Artwork[];
+  styles: Style[];
+  subjects: string[];
+  poems: Poem[];
+};
+export type Analysis = {
+  provider: Provider;
+  model: string;
+  features: Record<string, unknown>;
+  tags: string[];
+  focus: [number, number];
+};
+export type Match = {
+  id: number | null;
+  style: string;
+  reason: string;
+  palette: number[][];
+};
+export type Result = { match: Match; poems: string[]; broadened: boolean };
+export type Layout = "circle" | "arch" | "paper";
+export type Frame = {
+  layout: Layout;
+  x: number;
+  y: number;
+  zoom: number;
+  manual?: boolean;
+};
+export type Painting = {
+  image: Blob;
+  match: Match;
+  work?: Artwork;
+  model: string;
+  style: string;
+};
+export type Entry = {
+  id: string;
+  source: string;
+  time: number;
+  thumb: Blob;
+  mode: Mode;
+  subject: string;
+  analysis?: Analysis;
+  language: string;
+  frame: Frame;
+  poem?: Poem;
+  paint?: Painting;
+  style: string;
+};
+export const modes = { paint: "艺术转绘", poster: "生活海报" };
+export const samples = [
+  ["lake", "湖光山色"],
+  ["street", "城市天际线"],
+  ["cat", "猫"],
+  ["flowers", "花卉"],
+];
+export const languages = {
+  auto: "自动选诗",
+  zh: "中文",
+  en: "英语",
+  fr: "法语",
+  ja: "日语",
+  none: "无诗版",
+};
+export const defaultFrame: Frame = {
+  layout: "circle",
+  x: 0.5,
+  y: 0.5,
+  zoom: 1,
+};
+
+const db = () =>
+  openDB("daily-art", 1, {
+    upgrade(db) {
+      db.createObjectStore("photos");
+      const works = db.createObjectStore("works", { keyPath: "id" });
+      works.createIndex("bySource", "source");
+    },
+  });
+export async function historyList(): Promise<Entry[]> {
+  const database = await db();
+  return (await database.getAll("works")).sort((a, b) => b.time - a.time);
+}
+export async function archive(entry: Entry, source: Blob) {
+  const t = (await db()).transaction(["works", "photos"], "readwrite");
+  if (!(await t.objectStore("photos").count(entry.source)))
+    await t.objectStore("photos").put(source, entry.source);
+  await t.objectStore("works").put(entry);
+  await t.done;
+}
+export async function retrieve(entry: Entry): Promise<Blob> {
+  const photo = await (await db()).get("photos", entry.source);
+  if (!photo) throw Error("未找到原照。请检查当前浏览器的存储空间。");
+  return photo;
+}
+export async function forget(entry: Entry) {
+  const t = (await db()).transaction(["works", "photos"], "readwrite");
+  await t.objectStore("works").delete(entry.id);
+  if (!(await t.objectStore("works").index("bySource").count(entry.source)))
+    await t.objectStore("photos").delete(entry.source);
+  await t.done;
+}
+export async function api(path: string, data?: FormData | object) {
+  const form = data instanceof FormData;
+  const r = await fetch(
+    "/api/" + path,
+    data
+      ? {
+          method: "POST",
+          headers: form
+            ? { "X-Studio": "1" }
+            : { "X-Studio": "1", "Content-Type": "application/json" },
+          body: form ? data : JSON.stringify(data),
+        }
+      : { cache: "no-store" },
+  );
+  if (!r.ok) {
+    const error = await r.json().catch(() => ({}));
+    throw Error(
+      typeof error.detail === "string"
+        ? error.detail
+        : "请求失败，请确认后端正在运行。",
+    );
+  }
+  return r;
+}
+export function download(blob: Blob, title: string) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "日常入画-" + title + "." + (blob.type.split("/")[1] || "png");
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+}
+export function makeBlob(
+  c: HTMLCanvasElement,
+  type = "image/png",
+  quality = 0.96,
+): Promise<Blob> {
+  return new Promise((resolve, reject) =>
+    c.toBlob(
+      (b) => (b ? resolve(b) : reject(Error("设备内存不足，无法导出图像。"))),
+      type,
+      quality,
+    ),
+  );
+}
+export function canvas(w: number, h: number) {
+  const c = document.createElement("canvas");
+  c.width = Math.round(w);
+  c.height = Math.round(h);
+  return c;
+}
+export async function scale(blob: Blob, side: number) {
+  const im = await createImageBitmap(blob, { imageOrientation: "from-image" });
+  const f = Math.min(1, side / Math.max(im.width, im.height));
+  const c = canvas(im.width * f, im.height * f);
+  const ctx = c.getContext("2d")!;
+  ctx.fillStyle = "white";
+  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.drawImage(im, 0, 0, c.width, c.height);
+  im.close();
+  return c;
+}
+export async function clean(blob: Blob) {
+  if (
+    !["image/jpeg", "image/png", "image/webp"].includes(blob.type) ||
+    blob.size > 20 * 1024 * 1024
+  )
+    throw Error("请选择 20 MB 以内的 JPG、PNG 或 WebP 照片。");
+  const c = await scale(blob, 4096).catch(() => {
+    throw Error("这张照片无法解码，请换一张试试。");
+  });
+  if (Math.min(c.width, c.height) < 12)
+    throw Error("照片太小，请换一张清晰的照片。");
+  return makeBlob(c, "image/jpeg", 0.96);
+}
+export const uid = () =>
+  typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : Array.from(crypto.getRandomValues(new Uint8Array(16)), (v) =>
+        v.toString(16).padStart(2, "0"),
+      ).join("");

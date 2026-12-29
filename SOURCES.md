@@ -1,0 +1,31 @@
+# 素材与许可
+
+项目的 MIT 许可证覆盖自有程序代码。以下第三方素材各自保留来源和许可。
+
+## 馆藏图像
+
+33 幅作品来自[克利夫兰艺术博物馆开放馆藏](https://www.clevelandart.org/open-access)与[大都会艺术博物馆开放馆藏](https://www.metmuseum.org/hubs/open-access)。前者只选取 share_license_status 标注 CC0 的记录，后者只选取 isPublicDomain 为真且带公开图像的记录。
+
+每个 `public/art/编号.jpg` 对应 [server/sources.json](server/sources.json) 中的同一编号。清单保存原文题名、作者、年代、作品类型或媒材、馆方记录、实际图片来源和许可。页面展示的中文标题为本项目译名。画家简介和笔触笔记为本项目整理的简述，画作详情链接到馆方记录。馆方未为本项目背书。
+
+`bauhaus.svg`、`retro.svg` 是本项目的风格示意插画。图标、纸纹和主题装饰与参考原作分开管理。
+
+## 测试及示例照片
+
+本项目使用 [Unsplash 许可](https://unsplash.com/license) 的照片作为工作室示例和回归测试素材。以下为原图服务地址。照片不随源码改授 MIT 许可。
+
+| 文件 | 来源与用途 |
+| --- | --- |
+| lake.jpg | [湖畔小屋](https://images.unsplash.com/photo-1470770841072-f978cf4d019e) |
+| street.jpg | [城市天际线](https://images.unsplash.com/photo-1477959858617-67f85cf4f1df) |
+| cat.jpg | [猫](https://images.unsplash.com/photo-1514888286974-6c03e2ca1dba) |
+| flowers.jpg | [花卉](https://images.unsplash.com/photo-1490750967868-88aa4486c946) |
+| portrait.jpg | [人像测试](https://images.unsplash.com/photo-1534528741775-53994a69daeb) |
+| food.jpg | [餐食测试](https://images.unsplash.com/photo-1512621776951-a57141f2eefd) |
+| architecture.jpg | [建筑测试](https://images.unsplash.com/photo-1487958449943-2429e8be8625) |
+
+## 诗句与字体
+
+[选句表](server/poems.py)逐条记录语种、作者、篇名、原文与查阅地址。中文依据维基文库所列唐诗版本，按汉语习惯简体展示、按诗行断开。《早发白帝城》的“啼不住”采用所引页面注明的异文。《过故人庄》随版本作“开筵”。日文选自[《芭蕉俳句全集》](https://ja.wikisource.org/wiki/芭蕉俳句全集)，保留原文用字。法文选自阿波利奈尔的诗集，英文选句链接原始语种的可读版本。只引用短句，全文通过出处访问。跨地区再发布前请核对当地使用条件。
+
+Noto Serif SC、Noto Serif JP、Ma Shan Zheng、Cormorant Garamond 通过 Fontsource 本地打包，许可文件保存在 [public/licenses](public/licenses)。图标使用 [Lucide](https://lucide.dev/license)。其他依赖及版本见 package-lock.json 和 requirements.txt。

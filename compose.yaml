@@ -1,0 +1,13 @@
+services:
+  studio:
+    build: .
+    ports:
+      - "127.0.0.1:8766:8000"
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - usage:/studio/data/private
+    restart: unless-stopped
+volumes:
+  usage:

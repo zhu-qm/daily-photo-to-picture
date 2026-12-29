@@ -3,7 +3,9 @@ import { useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
+  Brush,
   Check,
+  ChevronsLeftRight,
   Expand,
   Sparkles,
   Upload,
@@ -62,6 +64,17 @@ export function StyleStrip({
         <h2>转绘风格</h2>
         <span className="section-rule" />
         <button
+          className={
+            "auto impasto " + (selection === "impasto" ? "picked" : "")
+          }
+          aria-pressed={selection === "impasto"}
+          title="在印象派和后印象派原作中匹配，用厚油彩重画"
+          onClick={() => choose(selection === "impasto" ? "auto" : "impasto")}
+        >
+          <Brush size={15} />
+          厚涂油画
+        </button>
+        <button
           className={"auto " + (selection === "auto" ? "picked" : "")}
           aria-pressed={selection === "auto"}
           onClick={() => choose("auto")}
@@ -93,6 +106,7 @@ export function StyleStrip({
 
 const tour = [436535, 95272, 45434, 136510, 435809, 125234, 437430, 131335];
 const featured: Record<string, number> = {
+  impasto: 436535,
   impression: 95272,
   ink: 142579,
   renaissance: 435809,
@@ -107,6 +121,7 @@ type Props = {
   selection: string;
   choose: (s: string) => void;
   upload: () => void;
+  demo: () => void;
   sample: (s: string, v: string) => void;
   show: (w: Artwork) => void;
 };
@@ -116,6 +131,7 @@ export function Home({
   selection,
   choose,
   upload,
+  demo,
   sample,
   show,
 }: Props) {
@@ -163,10 +179,17 @@ export function Home({
               </>
             )}
           </p>
-          <button className="primary upload" onClick={upload}>
-            <Upload size={21} />
-            上传照片
-          </button>
+          <div className="upload-actions">
+            <button className="primary upload" onClick={upload}>
+              <Upload size={21} />
+              上传照片
+            </button>
+            {isPaint && (
+              <button className="small-link" onClick={demo}>
+                <ChevronsLeftRight size={17} /> 看厚涂对比
+              </button>
+            )}
+          </div>
           <div className="subdued hint">
             或拖放照片至此 <span>·</span> JPG / PNG / WebP，最大 20 MB
           </div>

@@ -28,9 +28,12 @@ import {
   Modal,
   Detail,
   Gallery,
+  ImpastoDemo,
   providerNames,
+  SelectProvider,
   SettingsDialog,
   useImage,
+  Viewer,
 } from "./panels";
 import {
   api,
@@ -53,6 +56,7 @@ import type {
   Entry,
   Frame,
   Layout,
+  Match,
   Mode,
   PaintGuide,
   Painting,
@@ -61,7 +65,8 @@ import type {
   Result,
   Settings,
 } from "./studio";
-import { poster, study } from "./render";
+import { poster } from "./render";
+import { study } from "./pigment";
 
 const themes = { ivory: "暖白画廊", pine: "松墨书房", pond: "印象派" };
 type Theme = keyof typeof themes;
@@ -93,7 +98,7 @@ export default function Studio() {
     [note, notify] = useState(""),
     [error, setError] = useState("");
   const [compare, setCompare] = useState(false),
-    [slider, setSlider] = useState(50);
+    [demo, showDemo] = useState(false);
   const [preview, setPreview] = useState<Blob>(),
     [saved, setSaved] = useState(false);
   const originalURL = useImage(photo?.file),
@@ -111,6 +116,10 @@ export default function Studio() {
   const best = workById(result?.match.id);
   const ready = !!settings && !!catalog;
   const visionPending = vision !== "local" && analysis?.provider !== vision;
+  function selectProvider(k: "vision" | "image", v: Provider) {
+    (k === "vision" ? setVision : setImage)(v);
+    localStorage.setItem("studio-" + k, v);
+  }
   function quote(p: Provider, kind: "image" | "vision") {
     if (!settings || p === "local") return "";
     const c = settings[p].cost;
@@ -190,15 +199,30 @@ export default function Studio() {
     body.append("provider", p);
     return (await (await api("analyze", body)).json()) as Analysis;
   }
-  async function recommend(a: Analysis) {
-    const r = await api("recommend", {
+  // Painting and the matching card can request the same freshly analysed photo.
+  const pendingMatch = useRef<
+    { key: string; request: Promise<Result> } | undefined
+  >(undefined);
+  function recommend(a: Analysis) {
+    const query = {
       features: a.features,
       tags: a.tags,
       subject,
       style,
       language,
-    });
-    return (await r.json()) as Result;
+    };
+    const queryKey = JSON.stringify(query);
+    if (pendingMatch.current?.key === queryKey)
+      return pendingMatch.current.request;
+    const request = api("recommend", query)
+      .then((r) => r.json() as Promise<Result>)
+      .catch((e) => {
+        if (pendingMatch.current?.request === request)
+          pendingMatch.current = undefined;
+        throw e;
+      });
+    pendingMatch.current = { key: queryKey, request };
+    return request;
   }
   const key = [photo?.id, language, subject, analysis?.model].join("/");
   useEffect(() => {
@@ -352,6 +376,21 @@ export default function Studio() {
     if (!subject) setFrame((f) => ({ ...f, x: a.focus[0], y: a.focus[1] }));
     return a;
   }
+  function materials(file: Blob, m: Match) {
+    const body = new FormData();
+    body.append("file", file, "photo.jpg");
+    body.append("work_id", String(m.id || 0));
+    body.append("style", style === "impasto" ? style : m.style);
+    return body;
+  }
+  function exportKit() {
+    if (!photo || !result) return;
+    run("正在整理照片、参考画和重绘指令", async () => {
+      const r = await api("paint-kit", materials(photo.file, result.match));
+      download(await r.blob(), "重绘素材");
+      notify("按编号上传图片，再使用 prompt.txt 的指令");
+    });
+  }
   async function paint() {
     if (!photo || !analysis || !result) return;
     await run(visionPending ? "正在分析画面" : "正在匹配馆藏", async () => {
@@ -361,25 +400,24 @@ export default function Studio() {
         const r = a === analysis ? result : await recommend(a);
         const m = r.match,
           ref = workById(m.id);
+        const recipe = style === "impasto" ? { ...m, style } : m;
+        const subjects = subject ? [subject] : a.tags;
         let blob: Blob;
         let guide: PaintGuide | undefined;
-        let model = "本地笔触预览";
+        let model = "本地画笔习作";
         if (image === "local") {
-          working("正在绘制本地笔触预览");
+          working("正在铺色与刻画笔触");
           await new Promise((resolve) => setTimeout(resolve, 40));
-          blob = await study(photo.file, m);
+          blob = await study(photo.file, recipe, undefined, subjects);
         } else {
           working(
             (image === "deepseek"
               ? "DeepSeek 正在分析画法 · "
-              : "正在转绘 · ") +
+              : "图像模型正在整幅重绘 · ") +
               (ref ? "参考《" + ref.title + "》" : "仅按流派"),
           );
-          const body = new FormData();
-          body.append("file", photo.file, "photo.jpg");
+          const body = materials(photo.file, m);
           body.append("provider", image);
-          body.append("work_id", String(m.id || 0));
-          body.append("style", m.style);
           const response = await api("paint", body);
           if (image === "deepseek") {
             const plan: { guide: PaintGuide; model: string } =
@@ -387,11 +425,11 @@ export default function Studio() {
             guide = plan.guide;
             if (!guide) throw Error("缺少 DeepSeek 画法参数，已保留上一版。");
             working("正在按 DeepSeek 的建议在本地绘制");
-            blob = await study(photo.file, m, guide);
+            blob = await study(photo.file, recipe, guide, subjects);
             model = plan.model + " 指导 · 本地绘制";
           } else {
             blob = await response.blob();
-            model = settings![image].image;
+            model = settings![image].image + " · 整幅重绘";
           }
         }
         const art = {
@@ -404,7 +442,6 @@ export default function Studio() {
         };
         setPainting(art);
         setCompare(false);
-        setSlider(50);
         await save(blob, art, a);
       } finally {
         reload().catch(fail);
@@ -566,6 +603,7 @@ export default function Studio() {
           selection={style}
           choose={setStyle}
           show={(work) => show({ work })}
+          demo={() => showDemo(true)}
           upload={upload}
           sample={(s, v) =>
             begin(
@@ -590,41 +628,12 @@ export default function Studio() {
             <div className="stage">
               <div className="artboard">
                 {paintMode ? (
-                  <div className="viewer">
-                    <img
-                      src={painting ? paintURL : originalURL}
-                      alt={painting ? "转绘结果" : "原始照片"}
-                    />
-                    {painting && compare && (
-                      <>
-                        <img
-                          className="original"
-                          src={originalURL}
-                          style={{
-                            clipPath: "inset(0 " + (100 - slider) + "% 0 0)",
-                          }}
-                          alt="原始照片"
-                        />
-                        <div
-                          className="slider-bar"
-                          style={{ left: slider + "%" }}
-                        >
-                          <ChevronsLeftRight size={24} />
-                        </div>
-                        <input
-                          className="comparison"
-                          aria-label="原图对比位置"
-                          type="range"
-                          min={0}
-                          max={100}
-                          value={slider}
-                          onChange={(e) => setSlider(+e.target.value)}
-                        />
-                        <span>原图</span>
-                        <span>转绘</span>
-                      </>
-                    )}
-                  </div>
+                  <Viewer
+                    key={paintURL}
+                    original={originalURL}
+                    image={painting ? paintURL : undefined}
+                    compare={compare}
+                  />
                 ) : (
                   <div
                     className="poster-preview"
@@ -670,8 +679,10 @@ export default function Studio() {
                       拖动照片调整取景
                     </span>
                     <button
-                      disabled={!preview}
-                      onClick={() => preview && save(preview)}
+                      disabled={!preview || saved}
+                      onClick={() =>
+                        preview && run("正在保存海报", () => save(preview))
+                      }
                     >
                       <Save size={16} />
                       {saved ? "已保存" : "保存到画廊"}
@@ -683,6 +694,7 @@ export default function Studio() {
                 <div className="used">
                   <span>
                     {painting.model} ·{" "}
+                    {painting.style === "impasto" && "厚涂油画 · "}
                     {detail
                       ? detail.author + "《" + detail.title + "》"
                       : "仅按流派转绘"}
@@ -757,6 +769,15 @@ export default function Studio() {
                       <p>{result.match.reason}</p>
                     ))}
                   {best && <p className="reason">{result?.match.reason}</p>}
+                  <label>
+                    绘制方式
+                    <SelectProvider
+                      value={image}
+                      role="image"
+                      settings={settings}
+                      onChange={(v) => selectProvider("image", v)}
+                    />
+                  </label>
                   <button
                     className="primary full"
                     disabled={!result}
@@ -765,32 +786,46 @@ export default function Studio() {
                     <Sparkles size={18} />
                     {image === "local"
                       ? painting
-                        ? "重新生成本地预览"
-                        : "生成本地预览"
+                        ? "从原照重画习作"
+                        : "绘制本地习作"
                       : image === "deepseek"
                         ? painting
                           ? "重新获取画法并绘制"
-                          : "DeepSeek 指导转绘"
+                          : "DeepSeek 指导习作"
                         : painting
-                          ? "从原照重新转绘"
-                          : "开始艺术转绘"}
+                          ? "从原照再次重绘"
+                          : "开始整幅重绘"}
                   </button>
                   <p className="usage">
                     {visionPending
                       ? providerNames[vision] + " 将分析一次并更新匹配。"
                       : ""}
                     {image === "local"
-                      ? "本地算法模拟色彩与笔触。"
+                      ? "浏览器按色块与轮廓绘制。整幅生成可选 OpenAI。"
                       : providerNames[image] +
                         " 将接收照片" +
                         (best ? "与参考图" : "") +
                         (image === "deepseek"
                           ? "，提供一次画法建议，由浏览器绘制。"
-                          : "，调用一次图像模型。")}
+                          : "，由图像模型从头画一遍，计费一次。")}
                     {visionPending && quote(vision, "vision")}
                     {quote(image, "image")}
                     <button onClick={() => setConfig(true)}>模型设置</button>
                   </p>
+                  <div className="kit-row">
+                    <button onClick={() => showDemo(true)}>
+                      <ChevronsLeftRight size={16} />
+                      看厚涂对比
+                    </button>
+                    <button
+                      disabled={!result}
+                      onClick={exportKit}
+                      title="下载原照副本、可用的参考画和重绘指令，供其他绘图工具使用。不会调用云端。"
+                    >
+                      <Download size={15} />
+                      下载重绘素材
+                    </button>
+                  </div>
                 </>
               ) : (
                 <>
@@ -935,11 +970,18 @@ export default function Studio() {
           settings={settings}
           vision={vision}
           image={image}
-          pick={(k, v) => {
-            (k === "vision" ? setVision : setImage)(v);
-            localStorage.setItem("studio-" + k, v);
-          }}
+          pick={selectProvider}
           close={() => setConfig(false)}
+        />
+      )}
+      {demo && (
+        <ImpastoDemo
+          close={() => showDemo(false)}
+          choose={() => {
+            setStyle("impasto");
+            showDemo(false);
+            if (!photo) notify("已选厚涂油画，请上传照片或选择示例");
+          }}
         />
       )}
       {matchInfo && <Detail {...matchInfo} close={() => show(undefined)} />}

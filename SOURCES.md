@@ -4,7 +4,7 @@
 
 ## 馆藏图像
 
-33 幅作品来自[克利夫兰艺术博物馆开放馆藏](https://www.clevelandart.org/open-access)与[大都会艺术博物馆开放馆藏](https://www.metmuseum.org/hubs/open-access)。前者只选取 share_license_status 标注 CC0 的记录，后者只选取 isPublicDomain 为真且带公开图像的记录。
+34 幅作品来自[克利夫兰艺术博物馆开放馆藏](https://www.clevelandart.org/open-access)与[大都会艺术博物馆开放馆藏](https://www.metmuseum.org/hubs/open-access)。前者只选取 share_license_status 标注 CC0 的记录，后者只选取 isPublicDomain 为真且带公开图像的记录。
 
 每个 `public/art/编号.jpg` 对应 [server/sources.json](server/sources.json) 中的同一编号。清单保存原文题名、作者、年代、作品类型或媒材、馆方记录、实际图片来源和许可。页面展示的中文标题为本项目译名。画家简介和笔触笔记为本项目整理的简述，画作详情链接到馆方记录。馆方未为本项目背书。
 
@@ -23,6 +23,8 @@
 | portrait.jpg | [人像测试](https://images.unsplash.com/photo-1534528741775-53994a69daeb) |
 | food.jpg | [餐食测试](https://images.unsplash.com/photo-1512621776951-a57141f2eefd) |
 | architecture.jpg | [建筑测试](https://images.unsplash.com/photo-1487958449943-2429e8be8625) |
+
+[城市暮色](public/samples/street-impasto.png) 以本项目的 `street.jpg` 为唯一图像输入，使用内置图像生成工具及[这份创作指令](docs/impasto-prompt.txt)制作。此图只供界面展示重绘对比。城市厚涂匹配另收录了毕沙罗的[《冬晨的蒙马特大道》](https://www.metmuseum.org/art/collection/search/437310)，记录见馆藏清单。
 
 ## 诗句与字体
 

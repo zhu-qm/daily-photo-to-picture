@@ -375,6 +375,19 @@ nav .current:after {
   background: color-mix(in srgb, var(--button) 88%, black);
   transform: translateY(-1px);
 }
+.upload-actions,
+.kit-row {
+  display: flex;
+  align-items: center;
+  gap: clamp(12px, 2vw, 30px);
+}
+.upload-actions button,
+.section-head .auto {
+  white-space: nowrap;
+}
+.upload-actions .small-link {
+  padding-top: 12px;
+}
 .upload {
   margin: clamp(23px, 2.2vw, 38px) 0 14px;
   padding: 0 45px;
@@ -974,6 +987,32 @@ select {
 }
 .usage button {
   padding-left: 5px;
+}
+.kit-row {
+  border-top: 1px solid var(--line);
+  padding-top: 13px;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--soft);
+}
+.paint-demo {
+  aspect-ratio: 1500 / 923;
+  width: 100%;
+  max-height: 56vh;
+  justify-self: center;
+  background: var(--wash);
+  overflow: hidden;
+}
+.paint-demo + .title-row {
+  font-size: 14px;
+}
+.compact .section-head {
+  gap: 8px;
+}
+.compact .auto {
+  padding-inline: 9px;
+  gap: 5px;
 }
 .verse {
   background: var(--wash);
@@ -1603,6 +1642,38 @@ dialog::backdrop,
   }
   .controls {
     padding: 13px;
+  }
+}
+@media (max-width: 1020px) {
+  .upload-actions .upload:not(:only-child) {
+    padding-inline: 22px;
+    width: auto;
+  }
+}
+@media (max-width: 740px) {
+  .upload-actions {
+    justify-content: center;
+  }
+  .upload-actions .upload:not(:only-child) {
+    width: 54%;
+  }
+  .section-head .auto {
+    gap: 4px;
+    padding-inline: 7px;
+  }
+  .section-head {
+    gap: 6px;
+  }
+  .section-head .auto > svg:last-child:not(:first-child) {
+    display: none;
+  }
+}
+@media (max-width: 370px) {
+  .section-head .auto svg {
+    display: none;
+  }
+  .kit-row {
+    font-size: 12px;
   }
 }
 @media (prefers-reduced-motion: reduce) {

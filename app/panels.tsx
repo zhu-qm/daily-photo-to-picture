@@ -3,6 +3,7 @@ import { useEffect, useState, useRef } from "react";
 import {
   BookOpen,
   Check,
+  ChevronsLeftRight,
   ExternalLink,
   ImagePlus,
   Trash2,
@@ -71,6 +72,86 @@ export function Modal({
     </dialog>
   );
 }
+export function Viewer({
+  original,
+  image,
+  compare,
+  start = 50,
+}: {
+  original?: string;
+  image?: string;
+  compare: boolean;
+  start?: number;
+}) {
+  const [slider, setSlider] = useState(start);
+  return (
+    <div className="viewer">
+      <img src={image || original} alt={image ? "转绘结果" : "原始照片"} />
+      {image && compare && (
+        <>
+          <img
+            className="original"
+            src={original}
+            style={{ clipPath: "inset(0 " + (100 - slider) + "% 0 0)" }}
+            alt="原始照片"
+          />
+          <div className="slider-bar" style={{ left: slider + "%" }}>
+            <ChevronsLeftRight size={24} />
+          </div>
+          <input
+            className="comparison"
+            aria-label="原图对比位置"
+            type="range"
+            min={0}
+            max={100}
+            value={slider}
+            onChange={(e) => setSlider(+e.target.value)}
+          />
+          <span>原图</span>
+          <span>转绘</span>
+        </>
+      )}
+    </div>
+  );
+}
+
+export function ImpastoDemo({
+  close,
+  choose,
+}: {
+  close: () => void;
+  choose: () => void;
+}) {
+  const [compare, setCompare] = useState(true);
+  return (
+    <Modal title="城市暮色 · 厚涂油画" wide close={close}>
+      <div className="paint-demo">
+        <Viewer
+          original="/samples/street.jpg"
+          image="/samples/street-impasto.png"
+          compare={compare}
+          start={32}
+        />
+      </div>
+      <div className="title-row">
+        <button className="small-link" onClick={() => setCompare(!compare)}>
+          <ChevronsLeftRight size={17} /> {compare ? "看完整画作" : "对比原照"}
+        </button>
+        <a href="/samples/street-impasto.png" download="城市暮色.png">
+          下载样片
+        </a>
+      </div>
+      <p className="subdued">
+        这是用城市天际线原照预先生成的图像模型样片。留意湖面横向的厚油彩、楼身的竖笔和窗边几处亮色。用自己的照片重绘时，选择
+        OpenAI 整幅重绘。本地画笔和 DeepSeek 习作的效果会有所不同。
+      </p>
+      <button className="primary full" onClick={choose}>
+        选用厚涂油画
+      </button>
+    </Modal>
+  );
+}
+
 export function Detail({
   work,
   reason,
@@ -138,17 +219,17 @@ export function SelectProvider({
       onChange={(e) => onChange(e.target.value as Provider)}
     >
       <option value="local">
-        {role === "image" ? "本地笔触预览" : "本地光色分析"}
+        {role === "image" ? "本地画笔 · 习作" : "本地光色分析"}
       </option>
       {settings &&
         cloudProviders.map((id) => (
           <option key={id} disabled={!settings[id].ready} value={id}>
-            {providerNames[id]} ·{" "}
-            {!settings[id].ready
-              ? "未配置"
-              : id === "deepseek" && role === "image"
-                ? "指导本地绘制"
-                : settings[id][role]}
+            {role === "image"
+              ? id === "openai"
+                ? "OpenAI 整幅重绘"
+                : "DeepSeek 指导习作"
+              : providerNames[id] + " · " + settings[id][role]}
+            {!settings[id].ready && "（未配置）"}
           </option>
         ))}
     </select>
@@ -170,9 +251,9 @@ export function SettingsDialog({
   return (
     <Modal title="模型设置" close={close}>
       <p>
-        分析和转绘可以分开选择。DeepSeek
-        读取照片与参考画，提供配色和笔触建议，由浏览器绘制。OpenAI
-        可直接生成图片。云端调用由所选账号计费。
+        想要画家重新取舍细节，可用 DeepSeek 分析照片，再选 OpenAI 整幅重绘。
+        单独选 DeepSeek
+        指导习作时，它提供配色和笔触参数，由浏览器逐笔绘制。云端调用由所选账号计费。
       </p>
       <div className="options">
         <label>

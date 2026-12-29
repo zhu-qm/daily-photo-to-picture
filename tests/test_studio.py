@@ -2,9 +2,11 @@ import base64
 import json
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
+from zipfile import ZipFile
 
 import httpx
 from fastapi.testclient import TestClient
@@ -13,6 +15,7 @@ from PIL import Image
 from server import main
 from server.catalog import NOTES, ROOT, STYLES
 from server.matching import jpeg, sanitized
+from server.painting import canvas_size
 
 GUIDE = {
     "palette": [[8, 46, 36], [156, 172, 116], [248, 223, 190]],
@@ -108,6 +111,21 @@ class Studio(unittest.TestCase):
         self.assertEqual([], self.recommendation(language="none")["poems"])
         self.assertEqual([], self.recommendation(language="ja", tags=["几何"])["poems"])
         self.assertTrue(self.recommendation(language="ja", tags=["宁静"])["broadened"])
+
+    def test_concurrent_style_requests(self):
+        def choose(i):
+            city = i % 2 == 0
+            query = main.Query.model_validate(
+                {
+                    **self.analysis,
+                    "subject": "城市天际线" if city else "湖光山色",
+                    "style": "impasto" if city else "ink",
+                }
+            )
+            return main.recommend(query)["match"]["id"]
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            self.assertEqual(list(pool.map(choose, range(48))), [437310, 131335] * 24)
 
     def test_all_scene_style_pairs(self):
         for name, subject in [
@@ -217,6 +235,94 @@ class Studio(unittest.TestCase):
             )
             self.assertEqual(429, r.status_code)
             self.assertEqual(main.counts("deepseek"), {"vision": 1, "image": 0})
+
+    def test_impasto_matches_oil_paintings_and_preserves_poems(self):
+        urban = self.recommendation(
+            subject="城市天际线", tags=["蓝色"], style="impasto"
+        )
+        self.assertEqual(urban["match"]["id"], 437310)
+        for scene in ("城市天际线", "湖光山色", "人物", "宠物"):
+            normal = self.recommendation(subject=scene)
+            impasto = self.recommendation(subject=scene, style="impasto")
+            self.assertIn(impasto["match"]["style"], {"impression", "post"})
+            self.assertEqual(normal["poems"], impasto["poems"])
+        for path in ("paint-kit", "paint"):
+            r = self.client.post(
+                "/api/" + path,
+                data={"provider": "openai", "style": "impasto", "work_id": 131335},
+                files=self.file,
+            )
+            self.assertEqual(400, r.status_code)
+        self.assertEqual(main.counts("openai")["image"], 0)
+
+    def test_export_matches_model_request_without_calling_a_model(self):
+        data = {"work_id": 125234, "style": "impasto"}
+        with patch.dict("os.environ", {}, clear=True):
+            r = self.client.post("/api/paint-kit", files=self.file, data=data)
+        self.assertEqual(200, r.status_code)
+        self.assertEqual("no-store", r.headers["cache-control"])
+        self.assertEqual(main.counts("openai")["image"], 0)
+        self.assertEqual(main.counts("deepseek")["image"], 0)
+        with ZipFile(BytesIO(r.content)) as kit:
+            self.assertEqual(
+                kit.namelist(), ["01-photo.jpg", "02-reference.jpg", "prompt.txt"]
+            )
+            prompt = kit.read("prompt.txt").decode()
+            for marker in (
+                "莫奈",
+                "普尔维尔的低潮",
+                "刮刀",
+                "第一张照片",
+                "第二张图",
+                "地平线",
+                "禁止保留摄影底层",
+            ):
+                self.assertIn(marker, prompt)
+            images = [kit.read(key) for key in kit.namelist()[:2]]
+        self.assertEqual(images[0], jpeg(sanitized(self.file["file"][1])))
+        self.assertNotEqual(*images)
+        fake = httpx.Response(
+            200,
+            json={"data": [{"b64_json": base64.b64encode(images[0]).decode()}]},
+            request=httpx.Request("POST", "https://api.openai.com/v1/images/edits"),
+        )
+        with (
+            patch.dict("os.environ", {"OPENAI_IMAGE_MODEL": "gpt-image-2"}),
+            patch("httpx.AsyncClient.post", return_value=fake) as call,
+        ):
+            r = self.client.post(
+                "/api/paint", files=self.file, data={**data, "provider": "openai"}
+            )
+        self.assertEqual(200, r.status_code)
+        args = call.call_args.kwargs
+        self.assertEqual([f[1][1] for f in args["files"]], images)
+        self.assertEqual(args["data"]["prompt"], prompt)
+        self.assertEqual(args["data"]["quality"], "high")
+        self.assertEqual(args["data"]["size"], "1536x1024")
+        self.assertEqual(main.counts("openai")["image"], 1)
+
+    def test_no_phantom_reference_and_canvas_proportions(self):
+        r = self.client.post(
+            "/api/paint-kit", files=self.file, data={"work_id": 0, "style": "retro"}
+        )
+        with ZipFile(BytesIO(r.content)) as kit:
+            self.assertEqual(kit.namelist(), ["01-photo.jpg", "prompt.txt"])
+            self.assertNotIn("第二张图", kit.read("prompt.txt").decode())
+        for w, h in [
+            (123, 345),
+            (512, 512),
+            (3200, 1900),
+            (800, 600),
+            (600, 800),
+            (900, 30),
+        ]:
+            photo = Image.new("RGB", (w, h))
+            x, y = map(int, canvas_size(photo, "gpt-image-2").split("x"))
+            self.assertEqual(x % 16 + y % 16, 0)
+            self.assertLessEqual(max(x, y) / min(x, y), 3)
+            if max(w, h) <= min(w, h) * 3:
+                self.assertLess(abs((x / y) / (w / h) - 1), 0.016)
+            self.assertEqual(canvas_size(photo, "custom"), "auto")
 
     def test_two_providers_actual_payloads(self):
         sent = []

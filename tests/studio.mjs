@@ -1,5 +1,6 @@
 import { chromium } from "playwright-core";
 import { verifyDeepSeek } from "./deepseek.mjs";
+import { verifyPainting } from "./painting.mjs";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 const executablePath =
@@ -70,7 +71,7 @@ try {
   await click("示例 · 湖光山色");
   await ready();
   await page.locator(".match").getByText("江南春霭").waitFor();
-  await click("生成本地预览");
+  await click("绘制本地习作");
   await ready();
   await click("查看原作与画家简介");
   await shot("detail");
@@ -204,6 +205,7 @@ try {
     "Passed 56 local renderings, themes, downloads, gallery and recovery.",
   );
   await verifyDeepSeek(browser, base, dir);
+  await verifyPainting(browser, base, dir);
 } catch (e) {
   await page.screenshot({ path: dir + "/failed.png", fullPage: true });
   console.error(issues);

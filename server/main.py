@@ -6,8 +6,10 @@ from contextlib import closing
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
+from threading import Lock
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
+from zipfile import ZipFile
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, HTTPException, Request
@@ -19,10 +21,13 @@ from pydantic import BaseModel, Field
 from . import providers
 from .catalog import ROOT, STYLES, catalog_db
 from .matching import SUBJECTS, WORDS, local_tags, match, sanitized, visual
+from .painting import repaint_prompt
 from .poems import POEMS, select_poems
 
 load_dotenv(ROOT / ".env", encoding="utf-8-sig")
 db = catalog_db(POEMS, visual)
+# The in-memory catalog uses one SQLite connection across request threads.
+catalog_lock = Lock()
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 Provider = Literal["openai", "deepseek"]
 LIMIT = max(0, int(os.getenv("DAILY_CALL_LIMIT") or 0))
@@ -119,8 +124,10 @@ def settings():
 
 @app.get("/api/catalog")
 def catalog():
+    with catalog_lock:
+        works = [json.loads(r[0]) for r in db.execute("SELECT info FROM works")]
     return {
-        "works": [json.loads(r[0]) for r in db.execute("SELECT info FROM works")],
+        "works": works,
         "styles": [
             {
                 "id": k,
@@ -187,17 +194,49 @@ class Query(BaseModel):
 
 @app.post("/api/recommend")
 def recommend(query: Query):
-    if query.style != "auto" and query.style not in STYLES:
+    if query.style not in ("auto", "impasto") and query.style not in STYLES:
         raise HTTPException(400, "未知画风。")
     tags = set(query.tags).intersection(WORDS)
     if query.subject:
         tags = set(SUBJECTS.get(query.subject, "").split()).union(
             tags.intersection(("宁静", "明亮", "暖光", "暗调", "清冷", "蓝色"))
         )
-    return dict(
-        match=match(db, query.features.model_dump(), tags, query.style),
-        **select_poems(db, tags, query.language),
-    )
+    with catalog_lock:
+        return {
+            "match": match(db, query.features.model_dump(), tags, query.style),
+            **select_poems(db, tags, query.language),
+        }
+
+
+def reference(work_id, style):
+    with catalog_lock:
+        row = db.execute("SELECT info FROM works WHERE id=?", (work_id,)).fetchone()
+    work = json.loads(row[0]) if row else None
+    if style == "impasto" and work and work["style"] in ("impression", "post"):
+        return work
+    if (work and work["style"] != style) or (
+        not work and (work_id or style not in STYLES)
+    ):
+        raise HTTPException(400, "参考画作与流派不匹配，请重新选择。")
+    return work
+
+
+@app.post("/api/paint-kit")
+async def paint_kit(
+    file: Annotated[bytes, File()],
+    work_id: Annotated[int, Form()],
+    style: Annotated[str, Form()],
+):
+    """Export the same ordered, metadata-free inputs without calling either service."""
+    work = reference(work_id, style)
+    images = providers.paint_inputs(photo(file), work, 2048)
+    buf = io.BytesIO()
+    with ZipFile(buf, "w") as kit:
+        kit.writestr("01-photo.jpg", images[0])
+        if work:
+            kit.writestr("02-reference.jpg", images[1])
+        kit.writestr("prompt.txt", repaint_prompt(work, style))
+    return Response(buf.getvalue(), media_type="application/zip")
 
 
 @app.post("/api/paint")
@@ -208,12 +247,7 @@ async def paint(
     style: Annotated[str, Form()],
 ):
     cfg = providers.selected(provider)
-    row = db.execute("SELECT info FROM works WHERE id=?", (work_id,)).fetchone()
-    work = json.loads(row[0]) if row else None
-    if (work and work["style"] != style) or (
-        not work and (work_id or style not in STYLES)
-    ):
-        raise HTTPException(400, "参考画作与流派不匹配，请重新选择。")
+    work = reference(work_id, style)
     im = photo(file)
     counts(provider, "image")
     if provider == "deepseek":

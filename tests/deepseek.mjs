@@ -84,7 +84,7 @@ export async function verifyDeepSeek(browser, base, dir) {
     await page.screenshot({ path: dir + "/deepseek-settings.png" });
     await click("完成");
     await click("示例 · 湖光山色");
-    await click("DeepSeek 指导转绘");
+    await click("DeepSeek 指导习作");
     await page
       .locator(".used")
       .getByText(/deepseek-flash.*本地绘制/)

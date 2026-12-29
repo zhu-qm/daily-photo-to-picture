@@ -73,18 +73,18 @@ def visual(value):
     palette = [
         pal[i * 3 : i * 3 + 3] for _, i in sorted(tones.getcolors(), reverse=True)
     ]
-    return dict(
-        colors=list(rgb.resize((3, 3)).tobytes()),
-        values=list(grey.resize((4, 4)).tobytes()),
-        lines=list(edges.resize((4, 4)).tobytes()),
-        texture=round(ImageStat.Stat(edges).mean[0]),
-        palette=palette,
-    )
+    return {
+        "colors": list(rgb.resize((3, 3)).tobytes()),
+        "values": list(grey.resize((4, 4)).tobytes()),
+        "lines": list(edges.resize((4, 4)).tobytes()),
+        "texture": round(ImageStat.Stat(edges).mean[0]),
+        "palette": palette,
+    }
 
 
 def local_tags(v):
     tags = []
-    r, g, b = [sum(v["colors"][i::3]) / 9 for i in range(3)]
+    r, _g, b = [sum(v["colors"][i::3]) / 9 for i in range(3)]
     y = sum(v["values"]) / 16
     tags.append("明亮" if y > 148 else "暗调" if y < 92 else "宁静")
     tags.append("暖光" if r > b + 7 else "清冷" if b > r + 7 else "宁静")
@@ -120,7 +120,10 @@ def similarity(a, b):
 def match(db, v, tags, style):
     ranks = []
     for raw, features in db.execute(
-        "SELECT info,visual FROM works WHERE style=? OR ?='auto'", (style, style)
+        """SELECT info,visual FROM works
+           WHERE style=:choice OR :choice='auto'
+              OR (:choice='impasto' AND style IN ('impression','post'))""",
+        {"choice": style},
     ):
         item, ref = json.loads(raw), json.loads(features)
         shared = [w for w in item["tags"] if w in tags]
@@ -143,19 +146,19 @@ def match(db, v, tags, style):
         ranks.append(
             (
                 score,
-                dict(
-                    id=item["id"],
-                    style=item["style"],
-                    reason=why,
-                    palette=ref["palette"],
-                ),
+                {
+                    "id": item["id"],
+                    "style": item["style"],
+                    "reason": why,
+                    "palette": ref["palette"],
+                },
             )
         )
     if not ranks:
-        return dict(
-            id=None,
-            style=style,
-            reason="该流派暂缺可用原作，仅按流派转绘。",
-            palette=[],
-        )
+        return {
+            "id": None,
+            "style": style,
+            "reason": "该流派暂缺可用原作，仅按流派转绘。",
+            "palette": [],
+        }
     return max(ranks, key=lambda p: p[0])[1]

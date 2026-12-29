@@ -36,6 +36,7 @@ import {
   api,
   archive,
   clean,
+  cloudProviders,
   defaultFrame,
   download,
   languages,
@@ -53,6 +54,7 @@ import type {
   Frame,
   Layout,
   Mode,
+  PaintGuide,
   Painting,
   Poem,
   Provider,
@@ -145,16 +147,14 @@ export default function Studio() {
     const r: Settings = await (await api("settings")).json();
     setSettings(r);
     if (initial) {
-      const fallback = r.openai.ready
-        ? "openai"
-        : r.qwen.ready
-          ? "qwen"
-          : "local";
       function choice(k: string): Provider {
         const v = localStorage.getItem("studio-" + k);
-        return v === "local" || ((v === "openai" || v === "qwen") && r[v].ready)
-          ? v
-          : fallback;
+        // A retired or unconfigured selection must not redirect photos to a different service.
+        return (
+          cloudProviders.find(
+            (id) => (v === null || v === id) && r[id].ready,
+          ) ?? "local"
+        );
       }
       setVision(choice("vision"));
       setImage(choice("image"));
@@ -362,26 +362,44 @@ export default function Studio() {
         const m = r.match,
           ref = workById(m.id);
         let blob: Blob;
+        let guide: PaintGuide | undefined;
+        let model = "本地笔触预览";
         if (image === "local") {
           working("正在绘制本地笔触预览");
           await new Promise((resolve) => setTimeout(resolve, 40));
           blob = await study(photo.file, m);
         } else {
           working(
-            "正在转绘 · " + (ref ? "参考《" + ref.title + "》" : "仅按流派"),
+            (image === "deepseek"
+              ? "DeepSeek 正在分析画法 · "
+              : "正在转绘 · ") +
+              (ref ? "参考《" + ref.title + "》" : "仅按流派"),
           );
           const body = new FormData();
           body.append("file", photo.file, "photo.jpg");
           body.append("provider", image);
           body.append("work_id", String(m.id || 0));
           body.append("style", m.style);
-          blob = await (await api("paint", body)).blob();
+          const response = await api("paint", body);
+          if (image === "deepseek") {
+            const plan: { guide: PaintGuide; model: string } =
+              await response.json();
+            guide = plan.guide;
+            if (!guide) throw Error("缺少 DeepSeek 画法参数，已保留上一版。");
+            working("正在按 DeepSeek 的建议在本地绘制");
+            blob = await study(photo.file, m, guide);
+            model = plan.model + " 指导 · 本地绘制";
+          } else {
+            blob = await response.blob();
+            model = settings![image].image;
+          }
         }
         const art = {
           image: blob,
           match: m,
           work: ref,
-          model: image === "local" ? "本地笔触预览" : settings![image].image,
+          model,
+          guide,
           style,
         };
         setPainting(art);
@@ -749,9 +767,13 @@ export default function Studio() {
                       ? painting
                         ? "重新生成本地预览"
                         : "生成本地预览"
-                      : painting
-                        ? "从原照重新转绘"
-                        : "开始艺术转绘"}
+                      : image === "deepseek"
+                        ? painting
+                          ? "重新获取画法并绘制"
+                          : "DeepSeek 指导转绘"
+                        : painting
+                          ? "从原照重新转绘"
+                          : "开始艺术转绘"}
                   </button>
                   <p className="usage">
                     {visionPending
@@ -762,7 +784,9 @@ export default function Studio() {
                       : providerNames[image] +
                         " 将接收照片" +
                         (best ? "与参考图" : "") +
-                        "，调用一次图像模型。"}
+                        (image === "deepseek"
+                          ? "，提供一次画法建议，由浏览器绘制。"
+                          : "，调用一次图像模型。")}
                     {visionPending && quote(vision, "vision")}
                     {quote(image, "image")}
                     <button onClick={() => setConfig(true)}>模型设置</button>

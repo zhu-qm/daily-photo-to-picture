@@ -1,4 +1,5 @@
 import { chromium } from "playwright-core";
+import { verifyDeepSeek } from "./deepseek.mjs";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 const executablePath =
@@ -202,6 +203,7 @@ try {
   console.log(
     "Passed 56 local renderings, themes, downloads, gallery and recovery.",
   );
+  await verifyDeepSeek(browser, base, dir);
 } catch (e) {
   await page.screenshot({ path: dir + "/failed.png", fullPage: true });
   console.error(issues);

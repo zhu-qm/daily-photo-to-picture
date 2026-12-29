@@ -13,6 +13,7 @@ import {
   type Entry,
   type Provider,
   type Settings,
+  cloudProviders,
   historyList,
   forget,
   modes,
@@ -114,10 +115,10 @@ export function Detail({
     </Modal>
   );
 }
-export const providerNames = {
+export const providerNames: Record<Provider, string> = {
   local: "本地体验",
   openai: "OpenAI",
-  qwen: "通义千问",
+  deepseek: "DeepSeek",
 };
 export function SelectProvider({
   value,
@@ -140,10 +141,14 @@ export function SelectProvider({
         {role === "image" ? "本地笔触预览" : "本地光色分析"}
       </option>
       {settings &&
-        (["openai", "qwen"] as const).map((id) => (
+        cloudProviders.map((id) => (
           <option key={id} disabled={!settings[id].ready} value={id}>
             {providerNames[id]} ·{" "}
-            {settings[id].ready ? settings[id][role] : "未配置"}
+            {!settings[id].ready
+              ? "未配置"
+              : id === "deepseek" && role === "image"
+                ? "指导本地绘制"
+                : settings[id][role]}
           </option>
         ))}
     </select>
@@ -165,7 +170,9 @@ export function SettingsDialog({
   return (
     <Modal title="模型设置" close={close}>
       <p>
-        本地体验仅用图像算法模拟笔触。云端分析和转绘会把处理后的照片发给所选服务，费用由你的模型账号承担。
+        分析和转绘可以分开选择。DeepSeek
+        读取照片与参考画，提供配色和笔触建议，由浏览器绘制。OpenAI
+        可直接生成图片。云端调用由所选账号计费。
       </p>
       <div className="options">
         <label>
@@ -188,14 +195,16 @@ export function SettingsDialog({
         </label>
       </div>
       {settings &&
-        Object.values(settings).map((c) => {
-          let calls = c.usage.vision + c.usage.image;
+        cloudProviders.map((id) => {
+          const c = settings[id];
+          const calls = c.usage.vision + c.usage.image;
           return (
             <div className="provider" key={c.label}>
               <strong>{c.label}</strong>
               <span>{c.ready ? "已配置" : "未配置"}</span>
               <small>
-                今日分析 {c.usage.vision} 次 · 转绘 {c.usage.image} 次 ·{" "}
+                今日分析 {c.usage.vision} 次 ·{" "}
+                {id === "deepseek" ? "画法建议" : "转绘"} {c.usage.image} 次 ·{" "}
                 {c.limit ? "每日上限 " + c.limit + " 次" : "未设次数上限"}
               </small>
               {!!c.limit && calls >= 0.8 * c.limit && (
@@ -216,10 +225,9 @@ export function SettingsDialog({
           );
         })}
       <p className="subdued">
-        将项目中的 .env.example 复制为 .env，填写 OPENAI_API_KEY 或
-        DASHSCOPE_API_KEY，重启后端并刷新。百炼可填写业务空间 ID。用
-        DAILY_CALL_LIMIT
-        设置每家服务的每日调用上限。次数含失败请求，实际费用以服务商账单为准。
+        在项目 .env 中填写 DEEPSEEK_API_KEY 或
+        OPENAI_API_KEY，重启后端并刷新。首次配置可复制 .env.example。用
+        DAILY_CALL_LIMIT 设置每家服务的每日调用上限。次数含失败请求。
       </p>
       <button className="primary full" onClick={close}>
         <Check size={17} />

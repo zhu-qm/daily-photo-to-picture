@@ -6,7 +6,7 @@ from contextlib import closing
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
@@ -24,12 +24,10 @@ from .poems import POEMS, select_poems
 load_dotenv(ROOT / ".env", encoding="utf-8-sig")
 db = catalog_db(POEMS, visual)
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-Provider = Literal["openai", "qwen"]
+Provider = Literal["openai", "deepseek"]
 LIMIT = max(0, int(os.getenv("DAILY_CALL_LIMIT") or 0))
 COUNTER = Path(os.getenv("STUDIO_DATA") or ROOT / "data/private") / "usage.sqlite3"
-ALLOWED = set(
-    ("127.0.0.1", "localhost", "::1", *os.getenv("STUDIO_HOSTS", "").split(","))
-)
+ALLOWED = {"127.0.0.1", "localhost", "::1", *os.getenv("STUDIO_HOSTS", "").split(",")}
 MAX = 21 * 1024 * 1024
 
 
@@ -107,15 +105,15 @@ def settings():
     response = {}
     for key, c in providers.settings().items():
         usage = counts(key)
-        response[key] = dict(
-            label=c["label"],
-            vision=c["vision"],
-            image=c["image"],
-            ready=bool(c["key"]),
-            usage=usage,
-            cost=estimate(key, usage),
-            limit=LIMIT,
-        )
+        response[key] = {
+            "label": c["label"],
+            "vision": c["vision"],
+            "image": c["image"],
+            "ready": bool(c["key"]),
+            "usage": usage,
+            "cost": estimate(key, usage),
+            "limit": LIMIT,
+        }
     return response
 
 
@@ -124,12 +122,14 @@ def catalog():
     return {
         "works": [json.loads(r[0]) for r in db.execute("SELECT info FROM works")],
         "styles": [
-            dict(
-                id=k,
-                name=v[0],
-                cover=f"/art/{v[1]}.jpg" if isinstance(v[1], int) else f"/art/{k}.svg",
-                note=v[2],
-            )
+            {
+                "id": k,
+                "name": v[0],
+                "cover": f"/art/{v[1]}.jpg"
+                if isinstance(v[1], int)
+                else f"/art/{k}.svg",
+                "note": v[2],
+            }
             for k, v in STYLES.items()
         ],
         "subjects": list(SUBJECTS),
@@ -150,7 +150,8 @@ def photo(data):
 
 @app.post("/api/analyze")
 async def analyze(
-    file: bytes = File(), provider: Literal["local", "openai", "qwen"] = Form("local")
+    file: Annotated[bytes, File()],
+    provider: Annotated[Literal["local"] | Provider, Form()] = "local",
 ):
     im = photo(file)
     v = visual(im)
@@ -159,15 +160,15 @@ async def analyze(
     if provider != "local":
         cfg = providers.selected(provider)
         counts(provider, "vision")
-        tags, focus = await providers.analyze(cfg, im)
+        tags, focus = await providers.analyze(provider, cfg, im)
         model = cfg["vision"]
-    return dict(
-        features=v,
-        tags=list(dict.fromkeys(tags + local_tags(v))),
-        focus=focus,
-        model=model,
-        provider=provider,
-    )
+    return {
+        "features": v,
+        "tags": list(dict.fromkeys(tags + local_tags(v))),
+        "focus": focus,
+        "model": model,
+        "provider": provider,
+    }
 
 
 class Features(BaseModel):
@@ -201,10 +202,10 @@ def recommend(query: Query):
 
 @app.post("/api/paint")
 async def paint(
-    file: bytes = File(),
-    provider: Provider = Form(),
-    work_id: int = Form(),
-    style: str = Form(),
+    file: Annotated[bytes, File()],
+    provider: Annotated[Provider, Form()],
+    work_id: Annotated[int, Form()],
+    style: Annotated[str, Form()],
 ):
     cfg = providers.selected(provider)
     row = db.execute("SELECT info FROM works WHERE id=?", (work_id,)).fetchone()
@@ -215,7 +216,10 @@ async def paint(
         raise HTTPException(400, "参考画作与流派不匹配，请重新选择。")
     im = photo(file)
     counts(provider, "image")
-    output = await providers.edit(provider, cfg, im, work, style)
+    if provider == "deepseek":
+        guide = await providers.paint_guide(cfg, im, work, style)
+        return {"guide": guide, "model": cfg["image"]}
+    output = await providers.edit_openai(cfg, im, work, style)
     try:
         with Image.open(io.BytesIO(output)) as result:
             mime = Image.MIME[result.format]

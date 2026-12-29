@@ -14,6 +14,21 @@ from server import main
 from server.catalog import NOTES, ROOT, STYLES
 from server.matching import jpeg, sanitized
 
+GUIDE = {
+    "palette": [[8, 46, 36], [156, 172, 116], [248, 223, 190]],
+    "strength": 0.32,
+    "stroke": 1.2,
+    "direction": "contour",
+}
+
+
+def chat_response(content):
+    return httpx.Response(
+        200,
+        json={"choices": [{"message": {"content": content}}]},
+        request=httpx.Request("POST", "https://api.deepseek.com/chat/completions"),
+    )
+
 
 class Studio(unittest.TestCase):
     def setUp(self):
@@ -29,13 +44,23 @@ class Studio(unittest.TestCase):
         env = patch.dict(
             "os.environ",
             {
-                "OPENAI_API_KEY": "test-only-placeholder",
-                "DASHSCOPE_API_KEY": "test-only-placeholder",
+                "OPENAI_API_KEY": "test-only-placeholder-1",
+                "DEEPSEEK_API_KEY": "test-only-placeholder-2",
+                "DEEPSEEK_MODEL": "",
+                "OPENAI_DAILY_BUDGET": "0",
+                "DEEPSEEK_DAILY_BUDGET": "0",
             },
             clear=False,
         )
         env.start()
         self.addCleanup(env.stop)
+        self.enterContext(patch.object(main, "LIMIT", 0))
+        self.enterContext(
+            patch(
+                "httpx.AsyncClient.post",
+                side_effect=AssertionError("Unexpected network request"),
+            )
+        )
         self.file = {
             "file": (
                 "lake.jpg",
@@ -54,9 +79,7 @@ class Studio(unittest.TestCase):
         data = self.client.get("/api/catalog").json()
         self.assertEqual(len(data["works"]), len(NOTES))
         self.assertEqual(len(data["styles"]), 8)
-        self.assertEqual(
-            set(p["lang"] for p in data["poems"]), {"zh", "en", "fr", "ja"}
-        )
+        self.assertEqual({p["lang"] for p in data["poems"]}, {"zh", "en", "fr", "ja"})
         for item in data["works"]:
             self.assertTrue(item["link"].startswith("https://"))
             self.assertTrue(item["bio"] and item["brush"])
@@ -136,18 +159,22 @@ class Studio(unittest.TestCase):
 
     def test_limits_and_no_keys(self):
         self.assertNotIn("test-only-placeholder", self.client.get("/api/settings").text)
+        services = self.client.get("/api/settings").json()
+        self.assertEqual(set(services), {"openai", "deepseek"})
+        self.assertEqual(services["deepseek"]["vision"], "deepseek-flash")
+        self.assertEqual(services["deepseek"]["cost"]["currency"], "CNY")
         with patch.object(main, "LIMIT", 1):
             main.counts("openai", "image")
             r = self.client.post(
                 "/api/analyze", files=self.file, data={"provider": "openai"}
             )
             self.assertEqual(429, r.status_code)
-            self.assertEqual(main.counts("qwen")["image"], 0)
+            self.assertEqual(main.counts("deepseek")["image"], 0)
         with patch.dict("os.environ", {}, clear=True):
             self.assertEqual(
                 400,
                 self.client.post(
-                    "/api/analyze", files=self.file, data={"provider": "qwen"}
+                    "/api/analyze", files=self.file, data={"provider": "deepseek"}
                 ).status_code,
             )
 
@@ -167,7 +194,29 @@ class Studio(unittest.TestCase):
             )
             self.assertEqual(429, r.status_code)
             self.assertEqual(main.counts("openai")["vision"], 1)
-            self.assertEqual(main.counts("qwen")["image"], 0)
+            self.assertEqual(main.counts("deepseek")["image"], 0)
+
+    def test_deepseek_estimate_and_override(self):
+        with patch.dict(
+            "os.environ",
+            {
+                "DEEPSEEK_VISION_ESTIMATE": "0.01",
+                "DEEPSEEK_IMAGE_ESTIMATE": "0.02",
+                "DEEPSEEK_DAILY_BUDGET": "0.025",
+                "DEEPSEEK_MODEL": "alternate-flash",
+            },
+        ):
+            main.counts("deepseek", "vision")
+            cfg = self.client.get("/api/settings").json()["deepseek"]
+            self.assertEqual(cfg["vision"], "alternate-flash")
+            self.assertEqual(cfg["image"], "alternate-flash")
+            r = self.client.post(
+                "/api/paint",
+                files=self.file,
+                data={"provider": "deepseek", "work_id": 131335, "style": "ink"},
+            )
+            self.assertEqual(429, r.status_code)
+            self.assertEqual(main.counts("deepseek"), {"vision": 1, "image": 0})
 
     def test_two_providers_actual_payloads(self):
         sent = []
@@ -175,30 +224,20 @@ class Studio(unittest.TestCase):
         async def capture(_client, url, **options):
             sent.append((url, options))
             if "completions" in url:
-                payload = {
-                    "choices": [
-                        {
-                            "message": {
-                                "content": json.dumps(
-                                    {
-                                        "tags": ["湖水", "unknown", "山峰"],
-                                        "focus": [0.2, 0.8],
-                                    }
-                                )
-                            }
-                        }
-                    ]
-                }
-            else:
-                payload = {
-                    "data": [
-                        {"b64_json": base64.b64encode(self.file["file"][1]).decode()}
-                    ]
-                }
+                if len(options["json"]["messages"][0]["content"]) == 3:
+                    return chat_response(json.dumps(GUIDE))
+                return chat_response(
+                    json.dumps(
+                        {"tags": ["湖水", "unknown", "山峰"], "focus": [0.2, 0.8]}
+                    )
+                )
+            payload = {
+                "data": [{"b64_json": base64.b64encode(self.file["file"][1]).decode()}]
+            }
             return httpx.Response(200, json=payload, request=httpx.Request("POST", url))
 
         with patch("httpx.AsyncClient.post", capture):
-            for provider in ["openai", "qwen"]:
+            for provider in ["openai", "deepseek"]:
                 r = self.client.post(
                     "/api/analyze", data={"provider": provider}, files=self.file
                 )
@@ -208,28 +247,95 @@ class Studio(unittest.TestCase):
                 r = self.client.post(
                     "/api/paint",
                     files=self.file,
-                    data=dict(work_id=131335, provider=provider, style="ink"),
+                    data={"work_id": 131335, "provider": provider, "style": "ink"},
                 )
                 self.assertEqual(r.status_code, 200, r.content[:80])
-                self.assertEqual(r.content, self.file["file"][1])
+                if provider == "openai":
+                    self.assertEqual(r.content, self.file["file"][1])
+                else:
+                    self.assertEqual(
+                        r.json(), {"guide": GUIDE, "model": "deepseek-flash"}
+                    )
         self.assertEqual(len(sent), 4)
         self.assertTrue(sent[1][0].endswith("/images/edits"))
         self.assertEqual(len(sent[1][1]["files"]), 2)
         self.assertIn("江南春霭", sent[1][1]["data"]["prompt"])
-        qwen = sent[3][1]["json"]
-        self.assertEqual(qwen["response_format"], "b64_json")
-        self.assertEqual(len(qwen["image"]), 2)
-        for number, field in enumerate(sent[1][1]["files"]):
+        for url, options in sent[:2]:
+            self.assertTrue(url.startswith("https://api.openai.com/v1/"))
             self.assertEqual(
-                field[1][1], base64.b64decode(qwen["image"][number].split(",")[1])
+                options["headers"]["Authorization"], "Bearer test-only-placeholder-1"
             )
-        self.assertNotEqual(*qwen["image"])
+        self.assertNotIn("thinking", sent[0][1]["json"])
+        for number, (url, options) in enumerate(sent[2:], start=1):
+            self.assertEqual(url, "https://api.deepseek.com/chat/completions")
+            self.assertEqual(
+                options["headers"]["Authorization"], "Bearer test-only-placeholder-2"
+            )
+            body = options["json"]
+            self.assertEqual(body["model"], "deepseek-flash")
+            self.assertEqual(body["thinking"], {"type": "disabled"})
+            self.assertEqual(body["response_format"], {"type": "json_object"})
+            blocks = body["messages"][0]["content"]
+            self.assertEqual(
+                [b["type"] for b in blocks], ["text"] + ["image_url"] * number
+            )
+            for b in blocks[1:]:
+                self.assertTrue(
+                    b["image_url"]["url"].startswith("data:image/jpeg;base64,")
+                )
+        self.assertIn("江南春霭", blocks[0]["text"])
+        images = [
+            base64.b64decode(b["image_url"]["url"].split(",")[1]) for b in blocks[1:]
+        ]
+        self.assertEqual(images[0], jpeg(sanitized(self.file["file"][1]), 1024))
+        self.assertEqual(
+            images[1],
+            jpeg(sanitized((ROOT / "public/art/131335.jpg").read_bytes(), 1280), 1024),
+        )
+        self.assertEqual(main.counts("deepseek"), {"vision": 1, "image": 1})
+
+    def test_deepseek_without_reference(self):
+        with patch(
+            "httpx.AsyncClient.post", return_value=chat_response(json.dumps(GUIDE))
+        ) as request:
+            r = self.client.post(
+                "/api/paint",
+                files=self.file,
+                data={"provider": "deepseek", "work_id": 0, "style": "retro"},
+            )
+            self.assertEqual(200, r.status_code)
+            blocks = request.call_args.kwargs["json"]["messages"][0]["content"]
+            self.assertEqual(len(blocks), 2)
+            self.assertIn("复古未来", blocks[0]["text"])
+            self.assertNotIn("第二张图", blocks[0]["text"])
+
+    def test_deepseek_invalid_parameters_do_not_trigger_fallback(self):
+        for raw in [
+            "",
+            "{}",
+            json.dumps({**GUIDE, "stroke": 0}),
+            json.dumps({**GUIDE, "palette": [[0, 0, 256]] * 3}),
+        ]:
+            with (
+                self.subTest(raw=raw),
+                patch(
+                    "httpx.AsyncClient.post", return_value=chat_response(raw)
+                ) as request,
+            ):
+                r = self.client.post(
+                    "/api/paint",
+                    files=self.file,
+                    data={"provider": "deepseek", "work_id": 131335, "style": "ink"},
+                )
+                self.assertEqual(r.status_code, 502)
+                request.assert_awaited_once()
+        self.assertEqual(main.counts("openai")["image"], 0)
 
     def test_errors_no_automatic_retry(self):
         r = self.client.post(
             "/api/paint",
             files=self.file,
-            data=dict(work_id=131335, provider="qwen", style="retro"),
+            data={"work_id": 131335, "provider": "deepseek", "style": "retro"},
         )
         self.assertEqual(400, r.status_code)
         response = httpx.Response(
@@ -239,7 +345,7 @@ class Studio(unittest.TestCase):
         )
         with patch("httpx.AsyncClient.post", return_value=response) as request:
             r = self.client.post(
-                "/api/analyze", files=self.file, data={"provider": "qwen"}
+                "/api/analyze", files=self.file, data={"provider": "deepseek"}
             )
             self.assertEqual(502, r.status_code)
             self.assertNotIn("private", r.text)

@@ -1,7 +1,9 @@
 import { openDB } from "idb";
 
 export type Mode = "paint" | "poster";
-export type Provider = "local" | "openai" | "qwen";
+export const cloudProviders = ["openai", "deepseek"] as const;
+type CloudProvider = (typeof cloudProviders)[number];
+export type Provider = "local" | CloudProvider;
 export type Service = {
   label: string;
   ready: boolean;
@@ -17,7 +19,7 @@ export type Service = {
   };
   limit: number;
 };
-export type Settings = Record<"openai" | "qwen", Service>;
+export type Settings = Record<CloudProvider, Service>;
 export type Artwork = {
   id: number;
   style: string;
@@ -70,12 +72,19 @@ export type Frame = {
   zoom: number;
   manual?: boolean;
 };
+export type PaintGuide = {
+  palette: [number, number, number][];
+  strength: number;
+  stroke: number;
+  direction: "contour" | "horizontal" | "vertical" | "diagonal";
+};
 export type Painting = {
   image: Blob;
   match: Match;
   work?: Artwork;
   model: string;
   style: string;
+  guide?: PaintGuide;
 };
 export type Entry = {
   id: string;

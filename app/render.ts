@@ -1,6 +1,7 @@
 import {
   type Frame,
   type Match,
+  type PaintGuide,
   type Poem,
   canvas,
   makeBlob,
@@ -18,8 +19,20 @@ function noise(seed: number) {
 }
 const luminance = (c: number[]) => c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11;
 
-// Local study: palette transfer + edge-following paint marks. No model or network calls.
-export async function study(photo: Blob, match: Match) {
+// Interpolate the proposed colours once per lightness level, not per pixel.
+function toneRamp(guide: PaintGuide) {
+  const colors = [...guide.palette].sort((a, b) => luminance(a) - luminance(b));
+  return Array.from({ length: 256 }, (_, i) => {
+    const position = (i / 255) * (colors.length - 1);
+    const lo = Math.min(Math.floor(position), colors.length - 2);
+    return colors[lo].map(
+      (channel, k) => channel + (position - lo) * (colors[lo + 1][k] - channel),
+    );
+  });
+}
+
+// Local pixels and geometry remain the source, with an optional validated colour and brush plan.
+export async function study(photo: Blob, match: Match, guide?: PaintGuide) {
   const c = await scale(photo, 1600),
     w = c.width,
     h = c.height,
@@ -33,6 +46,7 @@ export async function study(photo: Blob, match: Match) {
   const rng = noise(1775),
     gray = new Float32Array(w * h);
   const blocks = ["bauhaus", "abstract"].includes(style);
+  const ramp = guide && toneRamp(guide);
   const px = (x: number, y: number) =>
     clamp(y, 0, h - 1) * w + clamp(x, 0, w - 1);
   for (let p = 0; p < w * h; p++)
@@ -47,6 +61,7 @@ export async function study(photo: Blob, match: Match) {
       (Math.abs(y - gray[p + 1] || 0) + Math.abs(y - gray[p + w] || 0)) * 0.9,
     );
     const grain = (rng() - 0.5) * 9;
+    const tint = ramp?.[Math.round(y)];
     for (let a = 0; a < 3; a++) {
       const orig = d[i + a];
       const washed = orig * 0.84 + shade[a] * 0.16;
@@ -71,11 +86,12 @@ export async function study(photo: Blob, match: Match) {
           Math.sin(z * 3.14) * [63, -22, -15][a] -
           line * 0.4;
       else val = (washed - y) * 1.21 + y * 1.05 + 4;
+      if (guide && tint) val += (tint[a] - val) * guide.strength;
       d[i + a] = val + grain;
     }
   }
   ctx.putImageData(pixels, 0, 0);
-  const size = Math.max(w, h) / 330;
+  const size = (Math.max(w, h) / 330) * (guide?.stroke ?? 1);
   const color = (p: number) =>
     "rgb(" + d[p * 4] + "," + d[p * 4 + 1] + "," + d[p * 4 + 2] + ")";
   if (blocks) {
@@ -99,9 +115,21 @@ export async function study(photo: Blob, match: Match) {
           ctx.fill();
         }
       }
-  } else if (["impression", "post", "modern", "ink"].includes(style)) {
+  } else if (guide || ["impression", "post", "modern", "ink"].includes(style)) {
     ctx.lineCap = "round";
     const step = Math.max(1, Math.round(size));
+    const expressive = ["impression", "post", "modern"].includes(style);
+    const opacity = expressive ? 0.62 : style === "ink" ? 0.28 : 0.22;
+    const direction = guide
+      ? {
+          contour: undefined,
+          horizontal: 0,
+          vertical: Math.PI / 2,
+          diagonal: -Math.PI / 4,
+        }[guide.direction]
+      : match.id === 125234
+        ? 0
+        : undefined;
     const length = match.id === 436535 ? 2.8 : match.id === 125234 ? 2.4 : 1.65;
     for (const s of [step * 1.6, step * 0.72]) {
       for (let yy = 0; yy < h; yy += s * 0.8)
@@ -111,16 +139,17 @@ export async function study(photo: Blob, match: Match) {
             p = px(x, y);
           const a = gray[px(x + step, y)] - gray[px(x - step, y)],
             b = gray[px(x, y + step)] - gray[px(x, y - step)];
+          const edge = Math.abs(a) + Math.abs(b) > 95;
+          const contour = Math.atan2(a, -b);
           const angle =
-            (match.id === 125234 ? 0 : Math.atan2(a, -b)) + (rng() - 0.5) * 0.9;
+            (guide && edge ? contour : (direction ?? contour)) +
+            (rng() - 0.5) * 0.9;
           const len = s * length * (0.5 + rng() * 0.65);
           const dx = Math.cos(angle) * len,
             dy = Math.sin(angle) * len;
           ctx.strokeStyle = color(p);
           ctx.lineWidth = Math.max(0.8, s * (0.35 + rng() * 0.46));
-          ctx.globalAlpha =
-            (style === "ink" ? 0.28 : 0.62) *
-            (Math.abs(a) + Math.abs(b) > 95 ? 0.48 : 1);
+          ctx.globalAlpha = opacity * (edge ? 0.48 : 1);
           ctx.beginPath();
           ctx.moveTo(x - dx, y - dy);
           ctx.quadraticCurveTo(x - dy * 0.35, y + dx * 0.35, x + dx, y + dy);

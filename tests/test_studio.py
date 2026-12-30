@@ -496,6 +496,8 @@ class Studio(unittest.TestCase):
             self.assertEqual(len(kwargs["files"]), 1)
             self.assertEqual(kwargs["files"][0][1][1], jpeg(sanitized(painting), 1536))
             self.assertIn("关键动作", kwargs["data"]["prompt"])
+            self.assertIn("眼睛、瞳孔与高光", kwargs["data"]["prompt"])
+            self.assertIn("禁止用不规则裁切", kwargs["data"]["prompt"])
             self.assertIn("刮刀", kwargs["data"]["prompt"])
             self.assertEqual(kwargs["data"]["size"], "1024x1024")
         self.assertEqual(main.counts("openai"), {"vision": 0, "image": 1})

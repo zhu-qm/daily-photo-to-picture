@@ -78,13 +78,14 @@ export type PaintGuide = {
 };
 export type Painting = {
   image: Blob;
+  aligned?: boolean;
   match: Match;
   work?: Artwork;
   model: string;
   style: string;
   guide?: PaintGuide;
 };
-export type Illustration = { image: Blob; cloud?: boolean };
+export type Illustration = { image: Blob; cloud?: boolean; version?: number };
 export type Entry = {
   id: string;
   source: string;

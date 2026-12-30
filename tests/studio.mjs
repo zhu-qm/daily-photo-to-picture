@@ -256,6 +256,73 @@ try {
   await shot("mobile-poster");
   await page.locator(".poster-source img").waitFor();
   await click("返回首页");
+  // The two small eyes and both paws were previously lost in a second
+  // colour reduction and a hard centre crop. Inspect the saved transparent
+  // illustration, independently of the paper, lettering and top photograph.
+  await click("示例 · 猫");
+  await ready();
+  await page.getByLabel("自动题字").selectOption("none");
+  await ready();
+  await click("保存到画廊");
+  await page.getByText("已保存", { exact: true }).waitFor();
+  const cat = await page.evaluate(async () => {
+    const db = await new Promise((ok, fail) => {
+      const r = indexedDB.open("daily-art");
+      r.onsuccess = () => ok(r.result);
+      r.onerror = () => fail(r.error);
+    });
+    const rows = await new Promise((ok, fail) => {
+      const r = db.transaction("works").objectStore("works").getAll();
+      r.onsuccess = () => ok(r.result);
+      r.onerror = () => fail(r.error);
+    });
+    db.close();
+    const entry = rows.find((r) => r.subject === "猫" && r.illustration);
+    const im = await createImageBitmap(entry.illustration.image);
+    const canvas = document.createElement("canvas"),
+      g = canvas.getContext("2d");
+    const w = (canvas.width = im.width),
+      h = (canvas.height = im.height);
+    g.drawImage(im, 0, 0);
+    im.close();
+    const pixels = g.getImageData(0, 0, w, h).data;
+    const feature = (x, y, r) => {
+      let light = 0,
+        dark = 255,
+        solid = 0,
+        count = 0;
+      for (let a = Math.floor((x - r) * w); a < (x + r) * w; a++) {
+        for (let b = Math.floor((y - r) * h); b < (y + r) * h; b++) {
+          const p = (b * w + a) * 4;
+          count++;
+          if (pixels[p + 3] < 220) continue;
+          solid++;
+          const Y = (pixels[p] + 2 * pixels[p + 1] + pixels[p + 2]) / 4;
+          light = Math.max(light, Y);
+          dark = Math.min(dark, Y);
+        }
+      }
+      return { coverage: solid / count, contrast: light - dark };
+    };
+    return {
+      aspect: w / h,
+      eyes: [feature(0.44, 0.355, 0.03), feature(0.56, 0.355, 0.03)],
+      body: [
+        feature(0.37, 0.14, 0.018),
+        feature(0.637, 0.17, 0.018),
+        feature(0.5, 0.49, 0.04),
+        feature(0.32, 0.85, 0.035),
+        feature(0.66, 0.84, 0.03),
+        feature(0.49, 0.89, 0.03),
+      ],
+    };
+  });
+  assert.ok(cat.aspect > 1.34 && cat.aspect < 1.72, JSON.stringify(cat));
+  for (const f of cat.eyes)
+    assert.ok(f.coverage > 0.95 && f.contrast > 115, JSON.stringify(cat));
+  for (const f of cat.body) assert.ok(f.coverage > 0.88, JSON.stringify(cat));
+  await shot("cat-poster");
+  await click("返回首页");
   await click("艺术转绘");
   // An exported study must be painted on a fresh canvas. Input and sampling
   // canvases may read pixels, but must never be exported as the painting.

@@ -271,6 +271,7 @@ export default function Studio() {
         if (active)
           setPainting({
             image,
+            aligned: true,
             match: m,
             work: workById(m.id),
             model: "本地画笔习作",
@@ -292,9 +293,10 @@ export default function Studio() {
       artStyle,
       subject ? [subject] : analysis?.tags || [],
       analysis?.focus || [0.5, 0.5],
+      painting.aligned ? photo.file : undefined,
     )
       .then((image) => {
-        if (active) setIllustration({ image });
+        if (active) setIllustration({ image, version: 2 });
       })
       .catch((e) => {
         if (active) fail(e);
@@ -410,7 +412,14 @@ export default function Studio() {
       setSubject(e.subject);
       setFrame(e.frame?.fit ? e.frame : defaultFrame);
       setCaption(e.caption ?? "");
-      setIllustration(e.illustration);
+      // Rebuild legacy local cutouts from the saved painting in this draft.
+      // Keep generated artwork and the original gallery entry intact.
+      const oldLocal =
+        e.paint &&
+        e.illustration &&
+        !e.illustration.cloud &&
+        !e.illustration.version;
+      setIllustration(oldLocal ? undefined : e.illustration);
       setSaved(false);
       setPoem(e.poem);
       setPreview(undefined);
@@ -517,6 +526,7 @@ export default function Studio() {
         }
         const art = {
           image: blob,
+          aligned: image === "local" || image === "deepseek",
           match: m,
           work: ref,
           model,

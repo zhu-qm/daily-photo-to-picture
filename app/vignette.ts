@@ -8,97 +8,127 @@ export function noise(seed: number) {
   };
 }
 const clip = (n: number) => Math.min(1, Math.max(0, n));
-type RGB = [number, number, number];
-const distance = (a: RGB, b: RGB) =>
-  (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2;
-const light = (c: RGB) => c[0] * 0.3 + c[1] * 0.6 + c[2] * 0.1;
-
-// Reduce the actual painting to a handful of pigments. Seed with the most
-// distant colours so small accents (a scarf, a boat, a flower) are retained.
-function pigments(samples: RGB[], count: number) {
-  const colors = [samples[samples.length >> 1]];
-  const groups = new Uint8Array(samples.length);
-  const error = new Float32Array(samples.length).fill(Infinity);
-  while (colors.length < count) {
-    let best = 0;
-    const last = colors[colors.length - 1];
-    for (let i = 0; i < samples.length; i++) {
-      error[i] = Math.min(error[i], distance(samples[i], last));
-      if (error[i] > error[best]) best = i;
-    }
-    if (error[best] < 100) break;
-    colors.push(samples[best]);
-  }
-  for (let pass = 0; pass < 6; pass++) {
-    const sums = colors.map(() => [0, 0, 0, 0]);
-    samples.forEach((c, i) => {
-      let d = Infinity;
-      for (let j = 0; j < colors.length; j++) {
-        const v = distance(c, colors[j]);
-        if (v < d) {
-          groups[i] = j;
-          d = v;
-        }
-      }
-      const total = sums[groups[i]];
-      total[0] += c[0];
-      total[1] += c[1];
-      total[2] += c[2];
-      total[3]++;
-    });
-    sums.forEach(([r, g, b, n], i) => {
-      if (n) colors[i] = [r / n, g / n, b / n];
-    });
-  }
-  return { colors, groups };
+function ease(x: number) {
+  const u = clip(x);
+  return u * u * (3 - 2 * u);
 }
 
-// Trace inwards from the paper edges. A strong colour discontinuity blocks
-// propagation. Along the base keep objects touching the ground in the scene.
-function background(
-  rgb: RGB[],
-  w: number,
-  h: number,
-  landscape: boolean,
-  face: boolean,
-) {
-  const cost = new Float32Array(w * h).fill(Infinity);
-  const smooth = rgb.map((c, p): RGB => {
-    if (p < w || p >= w * (h - 1) || p % w === 0 || p % w === w - 1) return c;
-    return [0, 1, 2].map(
-      (k) =>
-        (c[k] * 2 +
-          rgb[p - 1][k] +
-          rgb[p + 1][k] +
-          rgb[p + w][k] +
-          rgb[p - w][k]) /
-        6,
-    ) as RGB;
-  });
-  const steps = (p: number, q: number) =>
-    cost[q] +
-    Math.max(0, Math.sqrt(distance(smooth[p], smooth[q])) - 4) * 0.82 +
-    0.19;
-  for (let y = 0; y < h; y++)
-    for (let x = 0; x < w; x++) {
-      if (
-        y === 0 ||
-        ((x === 0 || x === w - 1) &&
-          y < h * (landscape ? 0.22 : face ? 0.64 : 1))
-      )
-        cost[y * w + x] = 0;
-    }
+function grid(image: ImageBitmap, side: number) {
+  const k = side / Math.max(image.width, image.height);
+  const field = canvas(
+    Math.max(3, image.width * k),
+    Math.max(3, image.height * k),
+  );
+  const { width: w, height: h } = field;
+  const g = field.getContext("2d")!;
+  g.fillStyle = "#fff";
+  g.fillRect(0, 0, w, h);
+  g.imageSmoothingQuality = "high";
+  g.drawImage(image, 0, 0, w, h);
+  const d = g.getImageData(0, 0, w, h).data;
+  const lum = new Float32Array(w * h);
+  for (let p = 0; p < lum.length; p++) {
+    lum[p] = d[4 * p] * 0.299 + d[4 * p + 1] * 0.587 + d[4 * p + 2] * 0.114;
+  }
+  return { w, h, d, lum };
+}
+type Grid = ReturnType<typeof grid>;
+
+// Estimate open background on a small grid. Travel from the outside costs
+// little in a smooth field and stops at a silhouette. Never key out an entire
+// colour (white fur, eye lights and pale shirts belong to the drawing too).
+function ground(field: Grid, scene: boolean) {
+  const { w, h, d } = field;
+  const n = w * h,
+    cost = new Float32Array(n).fill(Infinity);
+  const horizontal = new Float32Array(n),
+    vertical = new Float32Array(n);
+  function step(p: number, q: number) {
+    const r = d[p * 4] - d[q * 4],
+      g = d[p * 4 + 1] - d[q * 4 + 1],
+      b = d[p * 4 + 2] - d[q * 4 + 2];
+    return 0.09 + Math.max(0, Math.sqrt((r * r + g * g + b * b) / 3) - 1.8);
+  }
+  for (let p = 0; p < n; p++) {
+    const x = p % w,
+      y = Math.floor(p / w);
+    if (y === 0 || ((x === 0 || x === w - 1) && y < h * (scene ? 0.19 : 0.6)))
+      cost[p] = 0;
+    if (x > 0) horizontal[p] = step(p, p - 1);
+    if (y > 0) vertical[p] = step(p, p - w);
+  }
   for (let i = 0; i < 3; i++) {
-    for (let p = 0; p < cost.length; p++) {
-      if (p % w) cost[p] = Math.min(cost[p], steps(p, p - 1));
-      if (p >= w) cost[p] = Math.min(cost[p], steps(p, p - w));
+    for (let p = 0; p < n; p++) {
+      if (p % w) cost[p] = Math.min(cost[p], cost[p - 1] + horizontal[p]);
+      if (p >= w) cost[p] = Math.min(cost[p], cost[p - w] + vertical[p]);
     }
-    for (let p = cost.length - 1; p >= 0; p--) {
-      if (p % w < w - 1) cost[p] = Math.min(cost[p], steps(p, p + 1));
-      if (p < cost.length - w) cost[p] = Math.min(cost[p], steps(p, p + w));
+    for (let p = n - 1; p >= 0; p--) {
+      if (p % w < w - 1)
+        cost[p] = Math.min(cost[p], cost[p + 1] + horizontal[p + 1]);
+      if (p < n - w) cost[p] = Math.min(cost[p], cost[p + w] + vertical[p + w]);
     }
   }
-  return cost;
+  const keep = new Float32Array(n);
+  for (let p = 0; p < n; p++) keep[p] = ease((cost[p] - 8) / 19);
+  // Grow a narrow, soft safety margin across accidental gaps.
+  const work = keep.slice();
+  for (let pass = 0; pass < 4; pass++) {
+    for (let y = 1; y < h - 1; y++)
+      for (let x = 1; x < w - 1; x++) {
+        const p = y * w + x;
+        const mean =
+          (keep[p - 1] + keep[p + 1] + keep[p - w] + keep[p + w]) * 0.25;
+        work[p] =
+          pass === 0 ? Math.max(keep[p], mean) : mean * 0.75 + keep[p] * 0.25;
+      }
+    keep.set(work);
+  }
+  // If there is too little evidence for a silhouette, keep the whole scene.
+  let coverage = 0;
+  for (const a of keep) coverage += a;
+  if (coverage < n * 0.12) keep.fill(1);
+  return { keep, w, h };
+}
+
+// Turn brush colour into broad washes without averaging across sharply
+// defined edges. Small marks retain their positions within each wash.
+function washes({ d, w, h, lum }: Grid, radius: number) {
+  const out = new Float32Array(w * h * 3);
+  const offsets = [
+    -radius,
+    -Math.ceil(radius / 2),
+    0,
+    Math.ceil(radius / 2),
+    radius,
+  ];
+  const weights = [1, 3, 4, 3, 1];
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const p = y * w + x;
+      let r = 0,
+        g = 0,
+        b = 0,
+        mass = 0;
+      for (let j = 0; j < 5; j++) {
+        const yy = y + offsets[j];
+        if (yy < 0 || yy >= h) continue;
+        for (let i = 0; i < 5; i++) {
+          const xx = x + offsets[i];
+          if (xx < 0 || xx >= w) continue;
+          const q = yy * w + xx,
+            t = (lum[q] - lum[p]) / 34;
+          const weight = (weights[i] * weights[j]) / (1 + t * t * t * t);
+          r += weight * d[q * 4];
+          g += weight * d[q * 4 + 1];
+          b += weight * d[q * 4 + 2];
+          mass += weight;
+        }
+      }
+      out[3 * p] = r / mass;
+      out[3 * p + 1] = g / mass;
+      out[3 * p + 2] = b / mass;
+    }
+  return out;
 }
 
 export async function illustrate(
@@ -106,265 +136,196 @@ export async function illustrate(
   style: string,
   tags: string[],
   focus: [number, number],
+  outline?: Blob,
 ) {
   const subject = tags.join(" ");
+  const face = /人物|人像|宠物|猫|狗|动物|合照|朋友|家庭/.test(subject);
+  const vista = !face && /风光|街景|湖|山|海|城市|天际线|高楼|河/.test(subject);
+  const ink = style === "ink",
+    pen = style === "pen",
+    wash = ink || style === "watercolor";
+  const graphic = /bauhaus|abstract|retro|ukiyo|modern/.test(style);
   const im = await createImageBitmap(painting);
-  const face =
-    /人物|人像|宠物|狗|猫|合照/.test(subject) ||
-    (im.height > im.width * 1.1 && !/建筑|花卉|山|海/.test(subject));
-  const vista =
-    !face && /风光|湖|山|海|街景|城市|天际线|建筑|高楼|河/.test(subject);
-  const water = vista && /湖|海|江|河|水面/.test(subject);
-  const angular = /bauhaus|abstract|retro/.test(style);
-  const wash = /ink|watercolor/.test(style);
-  const pen = style === "pen";
-  const resolution = face ? 275 : pen || vista ? 210 : 171;
-  const f = resolution / Math.max(im.width, im.height);
-  const field = canvas(Math.max(6, im.width * f), Math.max(6, im.height * f));
-  const { width: w, height: h } = field,
-    n = w * h;
-  const g = field.getContext("2d")!;
-  g.imageSmoothingQuality = "high";
-  g.fillStyle = "#fff";
-  g.fillRect(0, 0, w, h);
+  let field: Grid, matte: ReturnType<typeof ground>;
   try {
-    g.drawImage(im, 0, 0, w, h);
+    field = grid(im, face || pen ? 840 : 720);
+    matte = ground(grid(im, 150), vista);
   } finally {
     im.close();
   }
-  const d = g.getImageData(0, 0, w, h).data;
-  const rgb: RGB[] = Array.from({ length: n }, (_, i) => [
-    d[i * 4],
-    d[i * 4 + 1],
-    d[i * 4 + 2],
-  ]);
-  const { colors, groups } = pigments(
-    rgb,
-    pen ? 5 : angular ? 7 : face ? 15 : 10,
-  );
-  const cost = background(rgb, w, h, vista, face);
-  const rand = noise(172);
-  // Simplify isolated flecks without rounding away narrow gestures and profiles.
-  for (let pass = 0; pass < (pen || face ? 0 : 2); pass++) {
-    const src = groups.slice();
-    const counts = new Uint8Array(colors.length);
-    for (let y = 1; y < h - 1; y++)
-      for (let x = 1; x < w - 1; x++) {
-        const i = y * w + x;
-        counts.fill(0);
-        let best = src[i];
-        for (const j of [-w, 0, w])
-          for (const k of [-1, 0, 1]) {
-            const color = src[i + j + k];
-            counts[color]++;
-            if (counts[color] > counts[best]) best = color;
-          }
-        if (counts[best] >= 4 || counts[src[i]] === 1) groups[i] = best;
-      }
-  }
-
-  const kept = new Uint8Array(n);
-  const cx = 0.5 + 0.56 * (clip(focus[0]) - 0.5),
-    cy = 0.5 + 0.48 * (clip(focus[1]) - 0.5);
-  let area = 0;
-  for (let p = 0; p < n; p++) {
-    const x = ((p % w) + 0.5) / w,
-      y = (Math.floor(p / w) + 0.5) / h;
-    // Break the outer silhouette into uneven, shorter strokes near the margins.
-    const edge =
-      (Math.sin(37 * x + 4 * y) +
-        Math.sin(29 * y - 7 * x) +
-        Math.sin(71 * x + 51 * y)) *
-        0.011 +
-      (rand() - 0.5) * 0.023;
-    const u = Math.abs(x - cx) * 2,
-      v = Math.abs(y - cy) * 2;
-    const rim = Math.pow(u, 2.8) + Math.pow(v, 2.6);
-    if (
-      rim > 0.94 + edge * 4.5 ||
-      x < 0.015 ||
-      x > 0.985 ||
-      y < 0.016 ||
-      y > 0.984
-    )
-      continue;
-    const value = light(rgb[p]);
-    const threshold = vista
-      ? (wash ? 44 : 70) - clip(y * 2 - 0.4) * (wash ? 31 : 57)
-      : 58 - clip(1 - rim) * 26;
-    if (cost[p] < threshold && !(vista && y > 0.58 + edge * 2)) continue;
-    if ((pen && value > 232) || (wash && value > 238) || (value > 246 && !face))
-      continue;
-    kept[p] = 1;
-    area++;
-  }
-  // A backlit scene or an almost monochrome drawing may not have a closed contour.
-  if (area < n * (pen ? 0.025 : 0.085)) {
-    for (let i = 0; i < n; i++) {
-      const x = ((i % w) + 0.5) / w,
-        y = (Math.floor(i / w) + 0.5) / h;
-      kept[i] = +(
-        ((x - cx) * 2.1) ** 2 + ((y - cy) * 2.1) ** 2 < 0.92 + rand() * 0.08 &&
-        (!pen || light(rgb[i]) < 235)
-      );
-    }
-  }
-
-  // Omit detached pinpricks outside a motif. Keep nearby small features
-  // such as eyes, stems, or the gap between two figures.
-  const seen = new Uint8Array(n);
-  for (let i = 0; i < n; i++) {
-    if (!kept[i] || seen[i]) continue;
-    const group = [i];
-    seen[i] = 1;
-    for (let j = 0; j < group.length; j++) {
-      const p = group[j];
-      for (const q of [p - w, p - 1, p + 1, p + w]) {
-        if (kept[q] && !seen[q]) {
-          group.push(q);
-          seen[q] = 1;
-        }
-      }
-    }
-    if (
-      group.length <
-      n * (pen ? 0.00025 : vista && i < n * 0.22 ? 0.014 : 0.0018)
-    )
-      for (const p of group) kept[p] = 0;
-  }
-
-  // Bridge small gaps entirely enclosed by the silhouette; preserve open sky.
-  if (!pen)
-    for (let x = 1; x < w - 1; x++) {
-      let start = -1;
-      for (let y = 1; y < h - 1; y++) {
-        const p = y * w + x;
-        if (!kept[p]) continue;
-        if (start >= 0 && y - start < h * (vista ? 0.06 : 0.08))
-          for (let j = start + 1; j < y; j++) kept[j * w + x] = 1;
-        start = y;
-      }
-    }
-  // Draw closed colour shapes on transparent paper. A common displacement
-  // field keeps adjoining edges registered, with a little wobble in each pass.
-  const s = 1220 / resolution;
-  const plate = canvas((w + 6) * s, (h + 6) * s);
-  const ctx = plate.getContext("2d", { willReadFrequently: true })!;
-  ctx.scale(s, s);
-  ctx.translate(2, 2);
-  ctx.lineCap = "round";
-  ctx.lineJoin = "round";
-  const cols = w + 2,
-    rows = h + 2;
-  const lum = new Float32Array(cols * rows);
-  const order = colors
-    .map((_, i) => i)
-    .sort((a, b) => light(colors[b]) - light(colors[a]));
-  for (const k of order) {
-    lum.fill(0);
-    for (let i = 0; i < n; i++)
-      if (kept[i] && groups[i] === k)
-        lum[i + cols + 1 + 2 * Math.floor(i / w)] = 1;
-    const pigment = colors[k];
-    const tone = light(pigment);
-    const ink = pigment.map((v, j) =>
-      Math.round(
-        pen
-          ? Math.max(26, v * 1.8 - 201) + [7, 4, 0][j]
-          : v * 0.94 + (v - tone) * 0.12 + [12, 9, 6][j],
-      ),
-    );
-    const shapes = new Path2D();
-    const accent = new Path2D();
-    contours({ lum, cols, rows, dx: 1, dy: 1 }, 0.5, (points) => {
-      const len = points.length;
-      if (len < (pen || face ? 4 : 9)) return;
-      const stride = angular ? 2 : face && len < 45 ? 1 : len > 50 ? 3 : 2;
-      const line: number[][] = [];
-      for (let i = 0; i < len; i += stride) {
-        const [x, y] = points[i];
-        line.push([
-          x + 0.2 * Math.sin(0.62 * y + x * 0.27) + 0.18 * (rand() - 0.5),
-          y + 0.24 * Math.sin(x * 0.67 - y * 0.25) + 0.17 * (rand() - 0.5),
-        ]);
-      }
-      const path = new Path2D();
-      const [a, b] = line[line.length - 1];
-      path.moveTo((a + line[0][0]) / 2, (b + line[0][1]) / 2);
-      for (let i = 0; i < line.length; i++) {
-        const [x, y] = line[i],
-          [xx, yy] = line[(i + 1) % line.length];
-        if (angular) path.lineTo(x, y);
-        else path.quadraticCurveTo(x, y, (x + xx) * 0.5, (y + yy) * 0.5);
-        if (len > 24 && rand() < 0.13) {
-          accent.moveTo(x + 0.55, y - 0.17);
-          accent.quadraticCurveTo(
-            (x + xx) * 0.5,
-            (y + yy) * 0.5 - 0.42,
-            xx + 0.36,
-            yy + 0.16,
-          );
-        }
-      }
-      path.closePath();
-      shapes.addPath(path);
-    });
-    ctx.fillStyle = ctx.strokeStyle = "rgb(" + ink.join(",") + ")";
-    ctx.globalAlpha = wash ? 0.82 : 0.98;
-    ctx.fill(shapes, "evenodd");
-    ctx.globalAlpha = wash ? 0.35 : 0.91;
-    ctx.lineWidth = wash ? 0.91 : 0.71;
-    ctx.stroke(shapes);
-    ctx.lineWidth = wash ? 2.25 : 1.18;
-    ctx.globalAlpha = wash ? 0.11 : 0.07;
-    ctx.stroke(shapes);
-    ctx.globalAlpha = 0.56;
-    ctx.lineWidth = 0.31;
-    ctx.stroke(accent);
-  }
-  // Condense brush direction and texture into a few broken accents.
-  if (!angular && !pen) {
-    for (let i = 0; i < n; i++) {
-      if (!kept[i] || rand() > 0.16) continue;
-      const x = i % w,
-        y = Math.floor(i / w);
-      if (x < 1 || x >= w - 1 || y < 1 || y >= h - 1) continue;
-      const dx = light(rgb[i + 1]) - light(rgb[i - 1]);
-      const dy = light(rgb[i + w]) - light(rgb[i - w]);
-      const length = Math.hypot(dx, dy);
-      if (length < 15) continue;
-      const brush = 0.65 + rand() * 1.8;
-      const u = (dy / length) * brush,
-        v = (-dx / length) * brush;
-      ctx.strokeStyle = "rgb(" + rgb[i].join(",") + ")";
-      ctx.globalAlpha = 0.25 + 0.38 * rand();
-      ctx.lineWidth = 0.22 + rand() * (style === "impasto" ? 1.55 : 0.68);
-      ctx.beginPath();
-      ctx.moveTo(x + 1.5 - u, y + 1.5 - v);
-      ctx.quadraticCurveTo(x + 1.8, y + 1.3, x + 1.5 + u, y + 1.5 + v);
-      ctx.stroke();
-    }
-  }
-  if (water && !angular && !pen) {
-    // The quiet, lower planes become broken, horizontal reflections.
-    for (let i = 0; i < 230; i++) {
-      const x = Math.floor(rand() * (w - 2)) + 1,
-        y = Math.floor((0.71 + rand() * 0.27) * h);
-      const p = y * w + x;
+  const { w, h, lum } = field;
+  // Only browser-painted studies share the photo's pixel coordinates. Their
+  // sketch may reuse the original shape boundaries, never its image layer.
+  let guide: Float32Array | undefined;
+  if (outline) {
+    const reference = await createImageBitmap(outline);
+    try {
       if (
-        !kept[p] ||
-        light(rgb[p]) < 94 ||
-        distance(rgb[p - 1], rgb[p + 1]) > 690
-      )
-        continue;
-      const r = 1 + rand() * 6;
-      ctx.beginPath();
-      ctx.moveTo(x + 1 - r, y + 1);
-      ctx.quadraticCurveTo(x + 1, y + 1.3, x + 1 + r, y + 1 + rand() * 0.27);
-      ctx.strokeStyle = rand() < 0.65 ? "#fffaec" : "#373a38";
-      ctx.globalAlpha = 0.12 + rand() * 0.45;
-      ctx.lineWidth = 0.24 + rand() * 0.72;
-      ctx.stroke();
+        Math.abs(w * reference.height - h * reference.width) <=
+        Math.max(reference.height, reference.width)
+      ) {
+        const sample = grid(reference, Math.max(w, h));
+        if (sample.w === w && sample.h === h) {
+          guide = sample.lum;
+          matte = ground(grid(reference, 150), vista);
+        }
+      }
+    } finally {
+      reference.close();
+    }
+  }
+  const fine = washes(field, 2),
+    broad = washes(field, 7);
+  const plate = canvas(w, h),
+    g = plate.getContext("2d", { willReadFrequently: true })!;
+  const paint = g.createImageData(w, h),
+    out = paint.data,
+    random = noise(91);
+  const { w: mw, h: mh, keep } = matte;
+  function protect(u: number, v: number) {
+    const x = u * (mw - 1),
+      y = v * (mh - 1);
+    const i = Math.min(mw - 2, Math.floor(x)),
+      j = Math.min(mh - 2, Math.floor(y));
+    const a = x - i,
+      b = y - j,
+      p = j * mw + i;
+    return (
+      (keep[p] * (1 - a) + keep[p + 1] * a) * (1 - b) +
+      (keep[p + mw] * (1 - a) + keep[p + mw + 1] * a) * b
+    );
+  }
+
+  // Keep the entire motif on a continuous base. The only irregular marks
+  // are in open ground or at the extreme outside of the sheet.
+  const shade = new Float32Array(w * h);
+  const detail = new Float32Array(w * h);
+  const geometric = style === "bauhaus" || style === "abstract";
+  const lineWeight = geometric
+    ? 0.88
+    : graphic || pen
+      ? 0.46
+      : face
+        ? 0.24
+        : 0.12;
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const u = (x + 0.5) / w,
+        v = (y + 0.5) / h,
+        p = y * w + x;
+      const fg = protect(u, v);
+      const dx = Math.abs(u - 0.5) * 2,
+        dy = Math.abs(v - 0.5) * 2;
+      const edge = Math.min(1 - dx, 1 - dy);
+      const sweep =
+        0.44 * Math.sin(y * 0.119 + x * 0.014) +
+        0.35 * Math.sin(x * 0.073 - y * 0.043) +
+        0.21 * Math.sin(x * 0.36 + y * 0.32);
+      const corner = Math.pow(dx, 3) + Math.pow(dy, 3);
+      const fade = ease((1.02 - corner + 0.06 * sweep) / 0.52);
+      const focusWeight =
+        1 - ease(Math.hypot(u - focus[0], v - focus[1]) * 3.1);
+      const base = (vista ? 0.1 : 0.0) * fade;
+      const support =
+        ease((v - 0.76) * 7.8) * ease((1.01 - dx + sweep * 0.03) / 0.38);
+      const fringe =
+        0.009 * Math.sin(x * 0.031 + y * 0.017) +
+        0.009 * Math.sin(y * 0.055 - x * 0.023) +
+        0.008 * Math.sin(y * 0.19 + x * 0.14) +
+        0.006 * Math.sin(y * 0.88 + x * 0.31);
+      const fringeWidth = 0.048 + 0.07 * ease(Math.min(dx, dy));
+      const outside = ease(
+        (edge + 0.005 + sweep * 0.012 + fringe * 0.78) / fringeWidth,
+      );
+      const alpha =
+        Math.max(ease(fg), base, support, focusWeight * 0.23) *
+        outside *
+        (0.04 + 0.96 * ease((1.52 - corner + sweep * 0.08) / 0.6));
+      const L = lum[p];
+      const cross = (data: Float32Array, r: number) =>
+        (data[y * w + Math.min(w - 1, x + r)] +
+          data[y * w + Math.max(0, x - r)] +
+          data[Math.min(h - 1, y + r) * w + x] +
+          data[Math.max(0, y - r) * w + x]) *
+        0.25;
+      const small = L - cross(lum, 2),
+        large = L - cross(lum, 6);
+      const strength = ease((Math.abs(large) + Math.abs(small) - 6) / 32);
+      const t = geometric ? 0.61 : graphic ? 0.87 : 0.14 + strength * 0.73;
+      const rgb = p * 3;
+      const mid =
+        (broad[rgb] * 0.299 + broad[rgb + 1] * 0.587 + broad[rgb + 2] * 0.114) *
+          (1 - t) +
+        (fine[rgb] * 0.299 + fine[rgb + 1] * 0.587 + fine[rgb + 2] * 0.114) * t;
+      const value = mid + (L - mid) * (0.17 + strength * 0.62);
+      // Lift heavy paint shadows and draw just the dark side of an edge.
+      const tone = clip(value / 255);
+      const tint = pen
+        ? 0
+        : graphic
+          ? 6
+          : style === "baroque"
+            ? 40
+            : wash
+              ? 16
+              : 27;
+      const lifted =
+        value + tint * Math.sin(Math.PI * tone) + 12 * (1 - tone) ** 3;
+      const group = graphic
+        ? 0
+        : (face ? 5.1 : 6.6) * Math.sin((lifted * Math.PI) / 22);
+      const accent =
+        Math.max(-36, Math.min(34, small * 0.35 + large * 0.43)) * strength;
+      const grain = (random() + random() - 1) * 7;
+      let line = 0;
+      detail[p] = strength;
+      if (guide) {
+        const edge = guide[p] - cross(guide, 5);
+        // Local luminance differences, without the colour of the photograph.
+        const contrast = ease((Math.abs(edge) - 4) / 28);
+        line = Math.min(71, Math.max(-78, edge * contrast * lineWeight));
+        detail[p] = contrast;
+      }
+      const yOut = lifted - group + accent + grain + line;
+      shade[p] = guide ? guide[p] : value;
+      for (let k = 0; k < 3; k++) {
+        const c = fine[rgb + k] * t + broad[rgb + k] * (1 - t);
+        const warm = (1 - k) * (0.55 - tone) * -12;
+        const colorStrength =
+          (ink ? 0.88 : graphic ? 1 : 1.12) * (0.54 + 0.46 * ease(fg));
+        out[4 * p + k] = yOut + (c - mid) * colorStrength + warm;
+      }
+      out[4 * p + 3] = 255 * alpha;
+    }
+  g.putImageData(paint, 0, 0);
+  if (!pen) {
+    // Fine descriptive lines are clipped to the paint already laid down.
+    g.globalCompositeOperation = "source-atop";
+    g.lineJoin = "round";
+    g.lineCap = "round";
+    g.strokeStyle = ink ? "#3b3730" : "#452f2b";
+    for (const level of [57, 136, 205]) {
+      contours(
+        { lum: shade, cols: w, rows: h, dx: 1, dy: 1 },
+        level,
+        (line) => {
+          if (line.length < 14) return;
+          g.lineWidth = graphic ? 0.8 : 1.65;
+          g.globalAlpha = (level > 160 ? 0.09 : 0.235) * (0.6 + random() * 0.5);
+          g.beginPath();
+          g.moveTo(line[0][0], line[0][1]);
+          for (let i = 2; i < line.length; i += 2) {
+            const [a, b] = line[i - 1],
+              [x, y] = line[i];
+            const k =
+              Math.min(h - 1, Math.floor(b)) * w +
+              Math.min(w - 1, Math.floor(a));
+            if (detail[k] < 0.025) g.moveTo(x, y);
+            else g.quadraticCurveTo(a, b, x, y);
+          }
+          g.stroke();
+        },
+      );
     }
   }
   return trim(plate);
@@ -393,8 +354,10 @@ export async function clearPaper(input: Blob) {
     seen[p] = 1;
     const i = p * 4;
     const v = Math.min(d[i], d[i + 1], d[i + 2]);
-    if (d[i + 3] > 35 && v < 214) return;
-    d[i + 3] = Math.round(d[i + 3] * clip((239 - v) / 25));
+    // Stop at even pale pigment. A broad "almost white" key also removes
+    // cream fur and light clothing if they happen to touch the margin.
+    if (d[i + 3] > 35 && v < 242) return;
+    d[i + 3] = Math.round(d[i + 3] * clip((253 - v) / 11));
     queue[end++] = p;
   }
   for (let x = 0; x < w; x++) {

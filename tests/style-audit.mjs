@@ -54,6 +54,75 @@ try {
         "((exports)=>{" + js + "})(window.modules['./" + module + "']={})",
     });
   }
+  // Disconnected subjects in a clear sky, deliberately outside the centre
+  // strip. Check the final trimmed PNG, including opacity at the perimeter.
+  const coverage = await page.evaluate(async () => {
+    const { illustrate } = window.modules["./vignette"];
+    const results = [];
+    for (const [x, y, r] of [
+      [130, 144, 40],
+      [590, 144, 40],
+      [55, 44, 19],
+      [662, 43, 13],
+    ]) {
+      const canvas = document.createElement("canvas");
+      canvas.width = 720;
+      canvas.height = 480;
+      const g = canvas.getContext("2d");
+      g.fillStyle = "#83beff";
+      g.fillRect(0, 0, 720, 480);
+      g.fillStyle = "#456235";
+      g.fillRect(0, 300, 720, 180);
+      g.fillStyle = "#cc3a14";
+      g.beginPath();
+      g.arc(x, y, r, 0, 2 * Math.PI);
+      g.fill();
+      const input = await new Promise((ok) => canvas.toBlob(ok));
+      for (const focus of [
+        [0.5, 0.5],
+        [x / 720, y / 480],
+      ]) {
+        const result = await illustrate(
+          input,
+          "watercolor",
+          ["自然风光"],
+          focus,
+          input,
+        );
+        const im = await createImageBitmap(result);
+        const out = document.createElement("canvas");
+        out.width = im.width;
+        out.height = im.height;
+        const output = out.getContext("2d");
+        output.drawImage(im, 0, 0);
+        im.close();
+        const d = output.getImageData(0, 0, out.width, out.height).data;
+        let red = 0,
+          sky = 0;
+        for (let i = 0; i < d.length; i += 4) {
+          if (d[i + 3] < 220) continue;
+          if (d[i] > d[i + 1] + 70 && d[i] > d[i + 2] + 70) red++;
+          if (d[i + 2] > d[i] + 75) sky++;
+        }
+        results.push({
+          x,
+          y,
+          focus,
+          visible: red / (Math.PI * r * r),
+          opaqueSky: sky / (720 * 300),
+        });
+      }
+    }
+    return results;
+  });
+  for (const sample of coverage) {
+    assert.ok(sample.visible > 0.7, JSON.stringify(sample));
+    assert.ok(sample.opaqueSky < 0.05, JSON.stringify(sample));
+  }
+  console.log(
+    "Off-centre motifs retained",
+    coverage.map((x) => Math.round(x.visible * 100) + "%").join(" "),
+  );
   const catalog = await page.evaluate(() =>
     fetch("/api/catalog").then((r) => r.json()),
   );

@@ -70,6 +70,7 @@ import { study } from "./pigment";
 const themes = { ivory: "暖白画廊", pine: "松墨书房", pond: "印象派" };
 type Theme = keyof typeof themes;
 type Session = { id: string; file: Blob; draft: string };
+const localIllustrationVersion = 4;
 
 export default function Studio() {
   const [catalog, setCatalog] = useState<Catalog>();
@@ -105,7 +106,14 @@ export default function Studio() {
       frame: Frame;
       label: string;
     }>(),
-    [saved, setSaved] = useState(false);
+    [savedPoster, setSavedPoster] = useState<{
+      illustration: Illustration;
+      frame: Frame;
+      label: string;
+      caption: string;
+      language: string;
+      poem?: string;
+    }>();
   const originalURL = useImage(photo?.file),
     paintURL = useImage(painting?.image),
     posterURL = useImage(preview?.blob);
@@ -146,6 +154,14 @@ export default function Studio() {
   const lines = linesOf(label);
   const captionError =
     lines.length > 2 || lines.some((line) => [...line].length > 32);
+  const saved =
+    savedPoster &&
+    savedPoster.illustration === illustration &&
+    savedPoster.frame === frame &&
+    savedPoster.label === label &&
+    savedPoster.caption === caption &&
+    savedPoster.language === language &&
+    savedPoster.poem === currentPoem;
   const printable =
     preview &&
     preview.illustration === illustration &&
@@ -306,7 +322,8 @@ export default function Studio() {
       painting.aligned ? photo.file : undefined,
     )
       .then((image) => {
-        if (active) setIllustration({ image, version: 3 });
+        if (active)
+          setIllustration({ image, version: localIllustrationVersion });
       })
       .catch((e) => {
         if (active) fail(e);
@@ -327,7 +344,6 @@ export default function Studio() {
   useEffect(() => {
     if (paintMode || !photo || !illustration || captionError) return;
     let active = true;
-    setSaved(false);
     const t = setTimeout(() => {
       poster(photo.file, illustration.image, frame, linesOf(label), 1200)
         .then((blob) => {
@@ -351,6 +367,7 @@ export default function Studio() {
   function home() {
     setGallery(false);
     setPhoto(undefined);
+    setSavedPoster(undefined);
     setPainting(undefined);
     setIllustration(undefined);
     setCaption("");
@@ -381,7 +398,7 @@ export default function Studio() {
       setCompare(false);
       setFrame(defaultFrame);
       setGallery(false);
-      setSaved(false);
+      setSavedPoster(undefined);
       if (!paintMode) setStyle("auto");
       try {
         const thumb = await makeBlob(
@@ -428,59 +445,100 @@ export default function Studio() {
         e.paint &&
         e.illustration &&
         !e.illustration.cloud &&
-        (e.illustration.version ?? 0) < 3;
+        (e.illustration.version ?? 0) < localIllustrationVersion;
       setIllustration(oldLocal ? undefined : e.illustration);
-      setSaved(false);
+      setSavedPoster(
+        e.mode === "poster" && e.illustration && !oldLocal && e.frame?.fit
+          ? {
+              illustration: e.illustration,
+              frame: e.frame,
+              label: e.caption?.trim() || shortVerse(e.poem),
+              caption: e.caption ?? "",
+              language: e.language,
+              poem: e.poem?.id,
+            }
+          : undefined,
+      );
       setPoem(e.poem);
       setPreview(undefined);
       setCompare(false);
       setGallery(false);
       previousSelection.current =
-        e.mode === "poster" && (!!e.poem || !!e.illustration)
+        !!e.poem || (e.mode === "poster" && !!e.illustration)
           ? [e.source, e.language, e.subject, e.analysis?.model].join("/")
           : "";
     });
   }
   async function save(
-    blob: Blob,
-    art?: Painting,
-    a = analysis,
-    requireArchive = false,
+    art: Painting,
+    options: {
+      drawing?: Illustration;
+      rendered?: Blob;
+      analysis?: Analysis;
+      pairStage?: "painting" | "poster";
+    } = {},
   ) {
     if (!photo) return;
-    const asPainting = !!art;
+    const { drawing, rendered, pairStage } = options;
+    const keepLayout = drawing || pairStage === "painting";
     try {
-      const thumb = await makeBlob(await scale(blob, 500), "image/jpeg", 0.88);
+      // Persist the exact returned blobs, even when React has not yet
+      // committed the new painting or updated the displayed poster.
+      const previewSource = drawing
+        ? (rendered ??
+          (await poster(photo.file, drawing.image, frame, lines, 500)))
+        : art.image;
+      const thumb = await makeBlob(
+        await scale(previewSource, 500),
+        "image/jpeg",
+        0.88,
+      );
       await archive(
         {
-          id: photo.draft,
+          // Both stages run in the same closure. Never let the second
+          // overwrite the first by reusing the original draft id.
+          id: pairStage === "poster" ? uid() : photo.draft,
           source: photo.id,
           thumb,
-          mode: asPainting ? "paint" : "poster",
+          mode: drawing ? "poster" : "paint",
           subject,
-          analysis: a,
-          style: art?.style ?? style,
+          analysis: options.analysis ?? analysis,
+          style: art.style,
           frame,
           language,
-          poem: asPainting || !autoLabel ? undefined : poem,
-          caption: asPainting ? undefined : caption,
-          illustration: asPainting ? undefined : illustration,
-          paint: art ?? painting,
+          poem: keepLayout && autoLabel ? poem : undefined,
+          caption: keepLayout ? caption : undefined,
+          illustration: drawing,
+          paint: art,
           time: Date.now(),
         },
         photo.file,
       );
       setPhoto({ ...photo, draft: uid() });
-      if (!asPainting) setSaved(true);
-      notify("已保存到本地画廊");
+      if (drawing) {
+        setSavedPoster({
+          illustration: drawing,
+          frame,
+          label,
+          caption,
+          language,
+          poem: currentPoem,
+        });
+        notify("海报和插画已保存到本地画廊");
+      } else if (!pairStage) notify("画作已保存到本地画廊");
     } catch {
-      if (requireArchive) {
-        download(blob, "整幅重绘");
+      if (pairStage === "painting") {
+        download(art.image, "整幅重绘");
         throw Error(
           "本地画廊保存失败，已尝试下载新画作。未发送第二次请求，当前海报已保留。",
         );
       }
-      setError("浏览器空间不足或存储被禁用，未能保存。请直接下载作品。");
+      if (drawing?.cloud && !rendered) {
+        download(drawing.image, "海报插画");
+        setError(
+          "新插画已生成，海报未能保存。已尝试下载插画，请在离开前导出海报或重试保存。",
+        );
+      } else setError("浏览器空间不足或存储被禁用，未能保存。请直接下载作品。");
     }
   }
   async function understand() {
@@ -559,7 +617,7 @@ export default function Studio() {
         setPreview(undefined);
         setPainting(art);
         setCompare(false);
-        await save(blob, art, a);
+        await save(art, { analysis: a });
       } finally {
         reload().catch(fail);
       }
@@ -579,23 +637,26 @@ export default function Studio() {
       notify("已导出 " + size + " 像素海报");
     });
   }
-  async function drawIllustration(source: Blob) {
+  async function drawIllustration(source: Blob, reservation?: string) {
     const body = new FormData();
     body.append("file", source, "painting");
+    if (reservation) body.append("reservation", reservation);
     body.append("style", artStyle);
     const response = await api("illustrate", body);
     return clearPaper(await response.blob());
   }
   function drawPair() {
-    if (!photo || !painting?.aligned || !settings?.openai.ready) return;
-    run("1 / 2 · 正在从原照整幅重绘", async () => {
+    if (!photo || !painting?.aligned || !settings?.openai.ready || captionError)
+      return;
+    run("1 / 2 · 正在检查两次额度并重绘原照", async () => {
+      let reservation: string | null = null;
       try {
         const body = materials(photo.file, {
           ...painting.match,
           style: artStyle,
         });
-        body.append("provider", "openai");
-        const response = await api("paint", body);
+        const response = await api("paint-pair", body);
+        reservation = response.headers.get("X-Illustration-Reservation");
         const image = await response.blob();
         const art: Painting = {
           ...painting,
@@ -606,13 +667,20 @@ export default function Studio() {
         };
         // Keep a paid first result independently. If the second request
         // fails the poster is untouched and only the illustration needs retrying.
-        await save(image, art, analysis, true);
+        await save(art, { pairStage: "painting" });
+        if (!reservation)
+          throw Error("画作已保存，未收到插画额度预留凭据，第二步未启动。");
         working("2 / 2 · 正在从新画作创作独立插画");
         try {
-          const drawing = await drawIllustration(image);
+          const drawing = {
+            image: await drawIllustration(image, reservation),
+            cloud: true,
+          };
+          reservation = null;
           setPainting(art);
           setStyle(art.style);
-          setIllustration({ image: drawing, cloud: true });
+          setIllustration(drawing);
+          await save(art, { drawing, pairStage: "poster" });
         } catch (e) {
           const reason = e instanceof Error ? e.message : "插画生成失败。";
           throw Error(
@@ -620,16 +688,24 @@ export default function Studio() {
           );
         }
       } finally {
+        if (reservation) {
+          // Idempotent if the second request has already been counted.
+          const cancel = new FormData();
+          cancel.append("reservation", reservation);
+          await api("cancel-illustration", cancel).catch(() => undefined);
+        }
         reload().catch(fail);
       }
     });
   }
   function refine() {
-    if (!painting) return;
+    if (!painting || captionError) return;
     run("正在从转绘作品重新提炼主体", async () => {
       try {
         const image = await drawIllustration(painting.image);
-        setIllustration({ image, cloud: true });
+        const drawing = { image, cloud: true };
+        setIllustration(drawing);
+        await save(painting, { drawing });
       } finally {
         reload().catch(fail);
       }
@@ -877,7 +953,14 @@ export default function Studio() {
                       disabled={!printable || saved}
                       onClick={() =>
                         printable &&
-                        run("正在保存海报", () => save(preview.blob))
+                        painting &&
+                        illustration &&
+                        run("正在保存海报", () =>
+                          save(painting, {
+                            drawing: illustration,
+                            rendered: preview.blob,
+                          }),
+                        )
                       }
                     >
                       <Save size={16} />
@@ -1105,11 +1188,15 @@ export default function Studio() {
                   )}
                   {settings.openai.ready && painting?.aligned && (
                     <div className="refine">
-                      <button className="small-link" onClick={drawPair}>
+                      <button
+                        className="small-link"
+                        disabled={captionError}
+                        onClick={drawPair}
+                      >
                         <Sparkles size={15} />用 OpenAI 重绘原照和插画 · 2 次
                       </button>
                       <small>
-                        先发送原照与可用的参考画，再发送新画作。分两次计费。
+                        先检查站点的两次额度与预算。发送原照和可用的参考画，再发送新画作。分别计费，画作和海报分别保存。
                         {quote("openai", "image") &&
                           "每次" + quote("openai", "image")}
                       </small>
@@ -1117,7 +1204,11 @@ export default function Studio() {
                   )}
                   {settings.openai.ready && painting && (
                     <div className="refine">
-                      <button className="small-link" onClick={refine}>
+                      <button
+                        className="small-link"
+                        disabled={captionError}
+                        onClick={refine}
+                      >
                         <Sparkles size={15} />用 OpenAI 重新画插画
                       </button>
                       {illustration?.cloud && (
@@ -1129,7 +1220,8 @@ export default function Studio() {
                         </button>
                       )}
                       <small>
-                        仅发送转绘作品，计费 1 次。{quote("openai", "image")}
+                        仅发送转绘作品，计费 1 次。成功后自动保存海报。
+                        {quote("openai", "image")}
                       </small>
                     </div>
                   )}

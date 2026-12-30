@@ -26,11 +26,7 @@ function grid(image: ImageBitmap, side: number) {
   g.imageSmoothingQuality = "high";
   g.drawImage(image, 0, 0, w, h);
   const d = g.getImageData(0, 0, w, h).data;
-  const lum = new Float32Array(w * h);
-  for (let p = 0; p < lum.length; p++) {
-    lum[p] = d[4 * p] * 0.299 + d[4 * p + 1] * 0.587 + d[4 * p + 2] * 0.114;
-  }
-  return { w, h, d, lum };
+  return { w, h, d };
 }
 type Grid = ReturnType<typeof grid>;
 
@@ -88,6 +84,61 @@ function ground(field: Grid, scene: boolean) {
   for (const a of keep) coverage += a;
   if (coverage < n * 0.12) keep.fill(1);
   return { keep, w, h };
+}
+
+// A small island against the sky can be the subject. Judge each component
+// by support and colour contrast, independently of its place in the frame.
+// Only a few weak, isolated pixels may be discarded. Protect distinct motifs
+// from the ornamental fade, which otherwise erases them at the corners.
+function landscapeMotifs(
+  matte: ReturnType<typeof ground>,
+  focus: [number, number],
+) {
+  const { w, h, keep } = matte;
+  const seen = new Uint8Array(keep.length);
+  const protectedArea = new Float32Array(keep.length);
+  const queue = new Int32Array(keep.length);
+  for (let start = 0; start < keep.length; start++) {
+    if (seen[start] || keep[start] < 0.42) continue;
+    let count = 0,
+      peak = 0,
+      focused = false,
+      touchesEdge = false;
+    function add(p: number) {
+      if (!seen[p] && keep[p] >= 0.42) {
+        seen[p] = 1;
+        queue[count++] = p;
+      }
+    }
+    add(start);
+    for (let i = 0; i < count; i++) {
+      const p = queue[i],
+        x = p % w,
+        y = Math.floor(p / w);
+      peak = Math.max(peak, keep[p]);
+      if (Math.hypot((x + 0.5) / w - focus[0], (y + 0.5) / h - focus[1]) < 0.12)
+        focused = true;
+      // The outermost sky row is always clear in ground(). Keep the
+      // normal soft paper edge for cropped shapes such as overhanging foliage.
+      if (y <= 1 || y === h - 1 || x <= 1 || x >= w - 2) touchesEdge = true;
+      if (x > 0) add(p - 1);
+      if (x < w - 1) add(p + 1);
+      if (y > 0) add(p - w);
+      if (y < h - 1) add(p + w);
+    }
+    const speck = count <= 3 && peak < 0.78 && !focused;
+    const isolated =
+      (!touchesEdge || focused) &&
+      count < keep.length * 0.32 &&
+      (focused || peak >= 0.78 || count >= 6);
+    for (let i = 0; i < count; i++) {
+      const p = queue[i];
+      if (speck) keep[p] = 0;
+      // Recover the narrow rim lost when the coarse mask was smoothed.
+      else if (isolated) protectedArea[p] = Math.min(1, keep[p] * 1.5);
+    }
+  }
+  return protectedArea;
 }
 
 // Draw a fresh set of shapes at book-illustration scale. Sample colours solely
@@ -268,36 +319,8 @@ export async function illustrate(
   const paint = g.getImageData(0, 0, w, h),
     out = paint.data;
   const { w: mw, h: mh, keep } = matte;
-  // A landscape vignette ends on the principal ridgeline. Drop isolated
-  // background (e.g. an overhanging branch detached from the main hill).
-  if (vista) {
-    const connected = new Uint8Array(keep.length);
-    const queue: number[] = [];
-    const visit = (p: number) => {
-      if (p < 0 || p >= keep.length || connected[p] || keep[p] < 0.42) return;
-      connected[p] = 1;
-      queue.push(p);
-    };
-    for (let p = 0; p < keep.length; p++) {
-      const u = (p % mw) / mw,
-        v = Math.floor(p / mw) / mh;
-      if (
-        v > 0.48 ||
-        (u > 0.26 && u < 0.74) ||
-        Math.hypot(u - focus[0], v - focus[1]) < 0.2
-      )
-        visit(p);
-    }
-    for (let i = 0; i < queue.length; i++) {
-      const p = queue[i];
-      if (p % mw) visit(p - 1);
-      if (p % mw < mw - 1) visit(p + 1);
-      visit(p - mw);
-      visit(p + mw);
-    }
-    for (let p = 0; p < keep.length; p++) if (!connected[p]) keep[p] = 0;
-  }
-  function protect(u: number, v: number) {
+  const motifs = vista ? landscapeMotifs(matte, focus) : undefined;
+  function protect(u: number, v: number, mask: Float32Array) {
     const x = u * (mw - 1),
       y = v * (mh - 1);
     const i = Math.min(mw - 2, Math.floor(x)),
@@ -306,8 +329,8 @@ export async function illustrate(
       b = y - j,
       p = j * mw + i;
     return (
-      (keep[p] * (1 - a) + keep[p + 1] * a) * (1 - b) +
-      (keep[p + mw] * (1 - a) + keep[p + mw + 1] * a) * b
+      (mask[p] * (1 - a) + mask[p + 1] * a) * (1 - b) +
+      (mask[p + mw] * (1 - a) + mask[p + mw + 1] * a) * b
     );
   }
 
@@ -318,7 +341,7 @@ export async function illustrate(
       const u = (x + 0.5) / w,
         v = (y + 0.5) / h,
         p = y * w + x;
-      const fg = protect(u, v);
+      const fg = protect(u, v, keep);
       const dx = Math.abs(u - 0.5) * 2,
         dy = Math.abs(v - 0.5) * 2;
       const edge = Math.min(1 - dx, 1 - dy);
@@ -349,7 +372,8 @@ export async function illustrate(
         (vista
           ? Math.max(focusWeight, ease((1.15 - corner + 0.11 * sweep) / 0.59))
           : 1);
-      out[4 * p + 3] = 255 * alpha;
+      const motif = motifs ? ease(protect(u, v, motifs)) : 0;
+      out[4 * p + 3] = 255 * Math.max(alpha, motif);
     }
   g.putImageData(paint, 0, 0);
   return trim(plate);

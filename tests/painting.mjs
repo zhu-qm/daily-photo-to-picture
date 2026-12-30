@@ -11,6 +11,8 @@ export async function verifyPainting(browser, base, dir) {
   const errors = [];
   let edits = 0;
   let illustrations = 0;
+  let blockPair = true;
+  const cancelled = [];
   page.setDefaultTimeout(16000);
   page.on("pageerror", (e) => errors.push(e.message));
   await page.addInitScript(() => {
@@ -32,13 +34,29 @@ export async function verifyPainting(browser, base, dir) {
       ? route.continue()
       : route.abort(),
   );
-  await page.route("**/api/paint", (route) => {
+  await page.route("**/api/cancel-illustration", (route) => {
+    cancelled.push(route.request().postDataBuffer().toString());
+    return route.fulfill({ status: 204 });
+  });
+  await page.route(/\/api\/(paint|paint-pair)$/, (route) => {
+    const pair = route.request().url().endsWith("paint-pair");
     const body = route.request().postDataBuffer();
     assert.ok(body.includes(Buffer.from('name="style"\r\n\r\nimpasto\r\n')));
-    assert.ok(body.includes(Buffer.from('name="provider"\r\n\r\nopenai\r\n')));
+    if (pair && blockPair) {
+      blockPair = false;
+      return route.fulfill({
+        status: 429,
+        json: { detail: "两步生成额度不足，未调用模型。" },
+      });
+    }
+    if (!pair)
+      assert.ok(
+        body.includes(Buffer.from('name="provider"\r\n\r\nopenai\r\n')),
+      );
     edits++;
     return route.fulfill({
       contentType: "image/png",
+      headers: pair ? { "X-Illustration-Reservation": "hold-" + edits } : {},
       path: "public/samples/street-impasto.png",
     });
   });
@@ -50,6 +68,9 @@ export async function verifyPainting(browser, base, dir) {
     );
     assert.ok(!bytes.includes(Buffer.from("No. 17")));
     illustrations++;
+    if (illustrations >= 3)
+      assert.ok(bytes.includes(Buffer.from("hold-" + edits)));
+    else assert.ok(!bytes.includes(Buffer.from('name="reservation"')));
     if (illustrations === 2 || illustrations === 3)
       return route.fulfill({
         status: 502,
@@ -93,6 +114,50 @@ export async function verifyPainting(browser, base, dir) {
       return [await checksum(0), await checksum(600)];
     });
   };
+  // No manual save: reload immediately after the "saved" state becomes
+  // visible, then verify the actual IndexedDB data by reopening the poster.
+  async function reopenPoster(caption, pixels, paired) {
+    await page.getByRole("button", { name: "已保存", exact: true }).waitFor();
+    const calls = [edits, illustrations];
+    await page.reload({ waitUntil: "networkidle" });
+    const rows = await page.evaluate(async () => {
+      const database = await new Promise((ok) => {
+        const req = indexedDB.open("daily-art");
+        req.onsuccess = () => ok(req.result);
+      });
+      const all = await new Promise((ok) => {
+        const req = database.transaction("works").objectStore("works").getAll();
+        req.onsuccess = () => ok(req.result);
+      });
+      database.close();
+      return all
+        .sort((a, b) => b.time - a.time)
+        .map((e) => ({
+          id: e.id,
+          source: e.source,
+          mode: e.mode,
+          caption: e.caption,
+          cloud: e.illustration?.cloud === true,
+          painting: e.paint?.image?.size,
+        }));
+    });
+    assert.equal(rows[0].caption, caption);
+    assert.equal(rows[0].mode, "poster");
+    assert.ok(rows[0].cloud);
+    if (paired) {
+      assert.equal(rows[1].mode, "paint");
+      assert.equal(rows[1].source, rows[0].source);
+      assert.notEqual(rows[1].id, rows[0].id);
+      assert.equal(rows[1].painting, rows[0].painting);
+    }
+    await click("我的画廊");
+    await page.locator(".thumb").first().click();
+    await page.getByText("恢复本地插画").waitFor();
+    assert.equal(await page.getByLabel("海报题字").inputValue(), caption);
+    assert.deepEqual(await posterPixels(), pixels);
+    await page.getByRole("button", { name: "已保存", exact: true }).waitFor();
+    assert.deepEqual([edits, illustrations], calls);
+  }
   const shot = async (name) => {
     await page.evaluate(() => document.fonts.ready);
     assert.ok(
@@ -171,6 +236,7 @@ export async function verifyPainting(browser, base, dir) {
     const refined = await posterPixels();
     assert.deepEqual(refined[0], local[0]);
     assert.notDeepEqual(refined[1], lettered[1]);
+    await reopenPoster("No. 17", refined, false);
     await click("用 OpenAI 重新画插画");
     await page
       .locator(".error")
@@ -193,9 +259,19 @@ export async function verifyPainting(browser, base, dir) {
       .getByText(/本地画笔习作.*厚涂油画/)
       .waitFor();
     await click("用这幅画做海报");
+    await page.getByLabel("海报题字").fill("岸边\nNo. 25");
+    await page.getByRole("slider", { name: "插画大小" }).fill("0.85");
+    await page.getByLabel("原照取景").selectOption("cover");
     const beforePair = await posterPixels();
     const pairButton = "用 OpenAI 重绘原照和插画 · 2 次";
     assert.deepEqual([edits, illustrations], [1, 2]);
+    await click(pairButton);
+    await page
+      .locator(".error")
+      .getByText(/额度不足/)
+      .waitFor();
+    assert.deepEqual([edits, illustrations], [1, 2]);
+    assert.deepEqual(await posterPixels(), beforePair);
     await click(pairButton);
     await page
       .locator(".error")
@@ -203,12 +279,24 @@ export async function verifyPainting(browser, base, dir) {
       .waitFor();
     assert.deepEqual(await posterPixels(), beforePair);
     assert.deepEqual([edits, illustrations], [2, 3]);
+    assert.equal(cancelled.length, 1);
+    assert.match(cancelled[0], /hold-2/);
     await click(pairButton);
     await page.getByText("恢复本地插画").waitFor();
     assert.deepEqual([edits, illustrations], [3, 4]);
     const fromPair = await posterPixels();
     assert.deepEqual(fromPair[0], beforePair[0]);
     assert.notDeepEqual(fromPair[1], beforePair[1]);
+    await reopenPoster("岸边\nNo. 25", fromPair, true);
+    assert.equal(
+      await page.getByRole("slider", { name: "插画大小" }).inputValue(),
+      "0.85",
+    );
+    assert.equal(await page.getByLabel("原照取景").inputValue(), "cover");
+    await page.getByLabel("海报题字").fill("修改后的题字");
+    await page
+      .getByRole("button", { name: "保存到画廊", exact: true })
+      .waitFor();
     await click("查看画作");
     await page
       .locator(".used")

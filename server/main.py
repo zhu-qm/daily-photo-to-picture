@@ -2,13 +2,15 @@ import io
 import json
 import os
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from threading import Lock
+from time import time
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
+from uuid import uuid4
 from zipfile import ZipFile
 
 from dotenv import load_dotenv
@@ -57,34 +59,83 @@ def estimate(provider, usage):
     )
 
 
-def counts(provider, kind=None):
+# A hold protects one future image call while the first image is generated
+# and archived in the browser. The counters include only dispatched attempts.
+HOLD_SECONDS = 15 * 60
+
+
+@contextmanager
+def usage_transaction():
     COUNTER.parent.mkdir(exist_ok=True, parents=True)
     with closing(sqlite3.connect(COUNTER)) as con, con:
+        con.execute("BEGIN IMMEDIATE")
         con.execute(
             "CREATE TABLE IF NOT EXISTS calls (day TEXT,provider TEXT, kind TEXT,n INTEGER,PRIMARY KEY(day,provider,kind))"
         )
-        con.execute("BEGIN IMMEDIATE")
+        con.execute(
+            "CREATE TABLE IF NOT EXISTS illustration_holds (id TEXT PRIMARY KEY, provider TEXT, expires INTEGER)"
+        )
+        con.execute("DELETE FROM illustration_holds WHERE expires<=?", (int(time()),))
+        yield con
+
+
+def release_hold(reservation: str):
+    with usage_transaction() as con:
+        con.execute("DELETE FROM illustration_holds WHERE id=?", (reservation,))
+
+
+def counts(provider, kind=None, *, reserve=None, consume=None):
+    with usage_transaction() as con:
         key = (date.today().isoformat(), provider)
         row = {"vision": 0, "image": 0}
         row.update(
             con.execute("SELECT kind,n FROM calls WHERE day=? AND provider=?", key)
         )
-        if kind:
-            if LIMIT and sum(row.values()) >= LIMIT:
-                raise HTTPException(
-                    429, "已达到本服务商今日调用上限。可继续使用本地模式。"
-                )
-            cost = estimate(provider, row)
-            if cost["budget"] > 0:
-                if min(cost["vision"], cost["image"]) <= 0:
-                    raise HTTPException(400, "启用预算后请先配置两种任务的单次估价。")
-                if cost["spent"] + cost[kind] > cost["budget"]:
-                    raise HTTPException(429, "预计超过本服务商今日预算，已暂停新请求。")
-            con.execute(
-                "INSERT INTO calls VALUES(?,?,?,1) ON CONFLICT DO UPDATE SET n=n+1",
-                (*key, kind),
+        if kind is None:
+            return row
+
+        # Consume and charge atomically. A stale or reused id must never
+        # silently become another standalone paid request.
+        if consume is not None:
+            used = con.execute(
+                "DELETE FROM illustration_holds WHERE id=? AND provider=?",
+                (consume, provider),
             )
-            row[kind] += 1
+            if used.rowcount != 1:
+                raise HTTPException(409, "插画预留已失效或已使用，本次未调用模型。")
+        pending = con.execute(
+            "SELECT count(*) FROM illustration_holds WHERE provider=?", (provider,)
+        ).fetchone()[0]
+        needed = 2 if reserve else 1
+        if LIMIT and sum(row.values()) + pending + needed > LIMIT:
+            raise HTTPException(
+                429,
+                "两步生成需要 2 次可用额度，今日剩余次数不足，未调用模型。"
+                if reserve
+                else "今日剩余次数不足或已被其他任务预留。可继续使用本地模式。",
+            )
+        cost = estimate(provider, row)
+        if cost["budget"] > 0:
+            if min(cost["vision"], cost["image"]) <= 0:
+                raise HTTPException(400, "启用预算后请先配置两种任务的单次估价。")
+            projected = cost["spent"] + pending * cost["image"] + needed * cost[kind]
+            if projected > cost["budget"]:
+                raise HTTPException(
+                    429,
+                    "今日预算不足以完成两次绘图，未调用模型。"
+                    if reserve
+                    else "预计超过本服务商今日预算，已暂停新请求。",
+                )
+        if reserve:
+            con.execute(
+                "INSERT INTO illustration_holds VALUES(?,?,?)",
+                (reserve, provider, int(time()) + HOLD_SECONDS),
+            )
+        con.execute(
+            "INSERT INTO calls VALUES(?,?,?,1) ON CONFLICT DO UPDATE SET n=n+1",
+            (*key, kind),
+        )
+        row[kind] += 1
         return row
 
 
@@ -262,13 +313,45 @@ async def paint(
     return checked_image(im, output)
 
 
+@app.post("/api/paint-pair")
+async def start_pair(
+    file: Annotated[bytes, File()],
+    work_id: Annotated[int, Form()],
+    style: Annotated[str, Form()],
+):
+    cfg = providers.selected("openai")
+    work = reference(work_id, style)
+    im = photo(file)
+    reservation = uuid4().hex
+    counts("openai", "image", reserve=reservation)
+    try:
+        output = await providers.edit_openai(cfg, im, work, style)
+        response = checked_image(im, output)
+        response.headers["X-Illustration-Reservation"] = reservation
+        return response
+    except BaseException:
+        # Also release on cancellation or when the image fails validation.
+        release_hold(reservation)
+        raise
+
+
+@app.post("/api/cancel-illustration")
+def cancel_illustration(reservation: Annotated[str, Form()]):
+    release_hold(reservation)
+    return Response(status_code=204)
+
+
 @app.post("/api/illustrate")
-async def illustrate(file: Annotated[bytes, File()], style: Annotated[str, Form()]):
+async def illustrate(
+    file: Annotated[bytes, File()],
+    style: Annotated[str, Form()],
+    reservation: Annotated[str | None, Form()] = None,
+):
     if style not in MEDIA:
         raise HTTPException(400, "未知画风。")
     cfg = providers.selected("openai")
     painting = photo(file)
-    counts("openai", "image")
+    counts("openai", "image", consume=reservation)
     output = await providers.illustrate_openai(cfg, painting, style)
     return checked_image(painting, output, illustration=True)
 

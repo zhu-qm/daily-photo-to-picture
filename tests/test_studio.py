@@ -228,6 +228,129 @@ class Studio(unittest.TestCase):
             self.assertEqual(main.counts("openai")["vision"], 1)
             self.assertEqual(main.counts("deepseek")["image"], 0)
 
+    def start_pair(self):
+        return self.client.post(
+            "/api/paint-pair",
+            files=self.file,
+            data={"work_id": 125234, "style": "impasto"},
+        )
+
+    def test_pair_checks_capacity_before_any_model_call(self):
+        with patch("server.providers.edit_openai") as edit:
+            with patch.object(main, "LIMIT", 1):
+                self.assertEqual(self.start_pair().status_code, 429)
+            with patch.dict(
+                "os.environ",
+                {
+                    "OPENAI_DAILY_BUDGET": "1.59",
+                    "OPENAI_IMAGE_ESTIMATE": "0.80",
+                    "OPENAI_VISION_ESTIMATE": "0.01",
+                },
+            ):
+                self.assertEqual(self.start_pair().status_code, 429)
+            edit.assert_not_awaited()
+        self.assertEqual(main.counts("openai"), {"vision": 0, "image": 0})
+
+    def test_pair_reserves_then_charges_illustration_once(self):
+        painting = (ROOT / "public/samples/street-impasto.png").read_bytes()
+        output = (ROOT / "public/samples/flowers.jpg").read_bytes()
+        with (
+            patch.dict(
+                "os.environ",
+                {
+                    "OPENAI_DAILY_BUDGET": "1.60",
+                    "OPENAI_IMAGE_ESTIMATE": "0.80",
+                    "OPENAI_VISION_ESTIMATE": "0.01",
+                },
+            ),
+            patch("server.providers.edit_openai", return_value=painting) as edit,
+            patch("server.providers.illustrate_openai", return_value=output) as draw,
+        ):
+            first = self.start_pair()
+            self.assertEqual(first.status_code, 200)
+            token = first.headers["X-Illustration-Reservation"]
+            self.assertEqual(first.content, painting)
+            self.assertEqual(main.counts("openai")["image"], 1)
+            self.assertEqual(self.start_pair().status_code, 429)
+            self.assertEqual(
+                self.client.post(
+                    "/api/analyze", files=self.file, data={"provider": "openai"}
+                ).status_code,
+                429,
+            )
+            files = {"file": ("work.png", painting, "image/png")}
+            self.assertEqual(
+                self.client.post(
+                    "/api/illustrate", files=files, data={"style": "impasto"}
+                ).status_code,
+                429,
+            )
+            data = {"style": "impasto", "reservation": token}
+            self.assertEqual(
+                self.client.post("/api/illustrate", files=files, data=data).status_code,
+                200,
+            )
+            self.assertEqual(
+                self.client.post("/api/illustrate", files=files, data=data).status_code,
+                409,
+            )
+            self.assertEqual(main.counts("openai")["image"], 2)
+            edit.assert_awaited_once()
+            draw.assert_awaited_once()
+
+    def test_pair_releases_unused_call_on_failure(self):
+        with (
+            patch.object(main, "LIMIT", 2),
+            patch("server.providers.edit_openai", return_value=self.file["file"][1]),
+        ):
+            # A rejected copy was still sent to the model.
+            self.assertEqual(self.start_pair().status_code, 502)
+            self.assertEqual(main.counts("openai")["image"], 1)
+            self.assertEqual(main.counts("openai", "image")["image"], 2)
+
+    def test_pair_cancellation_and_abandoned_holds(self):
+        painting = (ROOT / "public/samples/street-impasto.png").read_bytes()
+        with (
+            patch.object(main, "LIMIT", 3),
+            patch("server.providers.edit_openai", return_value=painting),
+        ):
+            held = self.start_pair().headers["X-Illustration-Reservation"]
+            for _ in range(2):
+                self.assertEqual(
+                    self.client.post(
+                        "/api/cancel-illustration", data={"reservation": held}
+                    ).status_code,
+                    204,
+                )
+            with patch.object(main, "time", return_value=100):
+                other = self.start_pair().headers["X-Illustration-Reservation"]
+                self.assertEqual(self.start_pair().status_code, 429)
+            with patch.object(main, "time", return_value=100 + main.HOLD_SECONDS):
+                for token in [held, other]:
+                    self.assertEqual(
+                        self.client.post(
+                            "/api/illustrate",
+                            files=self.file,
+                            data={"style": "ink", "reservation": token},
+                        ).status_code,
+                        409,
+                    )
+                self.assertEqual(main.counts("openai", "image")["image"], 3)
+
+    def test_pair_is_atomic_across_tabs(self):
+        with (
+            patch.object(main, "LIMIT", 2),
+            patch(
+                "server.providers.edit_openai",
+                return_value=(ROOT / "public/samples/street-impasto.png").read_bytes(),
+            ) as edit,
+        ):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                responses = list(pool.map(lambda _: self.start_pair(), range(2)))
+            self.assertEqual(sorted(r.status_code for r in responses), [200, 429])
+            edit.assert_awaited_once()
+            self.assertEqual(main.counts("openai")["image"], 1)
+
     def test_deepseek_estimate_and_override(self):
         with patch.dict(
             "os.environ",

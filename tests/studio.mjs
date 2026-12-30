@@ -28,7 +28,7 @@ await page.addInitScript(() => {
   for (const k of ["vision", "image"])
     localStorage.setItem("studio-" + k, "local");
 });
-await page.route(/\/api\/(paint|illustrate)$/, (route) => {
+await page.route(/\/api\/(paint|paint-pair|illustrate)$/, (route) => {
   issues.push("Unexpected paid request");
   route.abort();
 });
@@ -416,7 +416,9 @@ try {
   await verifyDeepSeek(browser, base, dir);
   await verifyPainting(browser, base, dir);
 } catch (e) {
-  await page.screenshot({ path: dir + "/failed.png", fullPage: true });
+  await page
+    .screenshot({ path: dir + "/failed.png", fullPage: true })
+    .catch(() => {});
   console.error(issues);
   throw e;
 } finally {

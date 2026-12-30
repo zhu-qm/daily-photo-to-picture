@@ -76,14 +76,12 @@ export function Viewer({
   original,
   image,
   compare,
-  start = 50,
 }: {
   original?: string;
   image?: string;
   compare: boolean;
-  start?: number;
 }) {
-  const [slider, setSlider] = useState(start);
+  const [slider, setSlider] = useState(50);
   return (
     <div className="viewer">
       <img src={image || original} alt={image ? "转绘结果" : "原始照片"} />
@@ -112,43 +110,6 @@ export function Viewer({
         </>
       )}
     </div>
-  );
-}
-
-export function ImpastoDemo({
-  close,
-  choose,
-}: {
-  close: () => void;
-  choose: () => void;
-}) {
-  const [compare, setCompare] = useState(true);
-  return (
-    <Modal title="城市暮色 · 厚涂油画" wide close={close}>
-      <div className="paint-demo">
-        <Viewer
-          original="/samples/street.jpg"
-          image="/samples/street-impasto.png"
-          compare={compare}
-          start={32}
-        />
-      </div>
-      <div className="title-row">
-        <button className="small-link" onClick={() => setCompare(!compare)}>
-          <ChevronsLeftRight size={17} /> {compare ? "看完整画作" : "对比原照"}
-        </button>
-        <a href="/samples/street-impasto.png" download="城市暮色.png">
-          下载样片
-        </a>
-      </div>
-      <p className="subdued">
-        这是用城市天际线原照预先生成的图像模型样片。留意湖面横向的厚油彩、楼身的竖笔和窗边几处亮色。用自己的照片重绘时，选择
-        OpenAI 整幅重绘。本地画笔和 DeepSeek 习作的效果会有所不同。
-      </p>
-      <button className="primary full" onClick={choose}>
-        选用厚涂油画
-      </button>
-    </Modal>
   );
 }
 

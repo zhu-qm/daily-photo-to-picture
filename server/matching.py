@@ -6,7 +6,7 @@ from io import BytesIO
 
 from PIL import Image, ImageFilter, ImageOps, ImageStat
 
-from .catalog import NOTES
+from .catalog import NOTES, compatible
 from .poems import POEMS
 
 SUBJECTS = {
@@ -119,13 +119,11 @@ def similarity(a, b):
 
 def match(db, v, tags, style):
     ranks = []
-    for raw, features in db.execute(
-        """SELECT info,visual FROM works
-           WHERE style=:choice OR :choice='auto'
-              OR (:choice='impasto' AND style IN ('impression','post'))""",
-        {"choice": style},
-    ):
-        item, ref = json.loads(raw), json.loads(features)
+    for raw, features in db.execute("SELECT info,visual FROM works"):
+        item = json.loads(raw)
+        if not compatible(style, item):
+            continue
+        ref = json.loads(features)
         shared = [w for w in item["tags"] if w in tags]
         score = sum(
             0.8
@@ -148,7 +146,7 @@ def match(db, v, tags, style):
                 score,
                 {
                     "id": item["id"],
-                    "style": item["style"],
+                    "style": style if style != "auto" else item["style"],
                     "reason": why,
                     "palette": ref["palette"],
                 },

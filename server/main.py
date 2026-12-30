@@ -19,9 +19,9 @@ from PIL import Image
 from pydantic import BaseModel, Field
 
 from . import providers
-from .catalog import ROOT, STYLES, catalog_db
+from .catalog import ROOT, STYLES, catalog_db, compatible
 from .matching import SUBJECTS, WORDS, local_tags, match, sanitized, visual
-from .painting import repaint_prompt
+from .painting import looks_like_photo_copy, repaint_prompt
 from .poems import POEMS, select_poems
 
 load_dotenv(ROOT / ".env", encoding="utf-8-sig")
@@ -194,7 +194,7 @@ class Query(BaseModel):
 
 @app.post("/api/recommend")
 def recommend(query: Query):
-    if query.style not in ("auto", "impasto") and query.style not in STYLES:
+    if query.style != "auto" and query.style not in STYLES:
         raise HTTPException(400, "未知画风。")
     tags = set(query.tags).intersection(WORDS)
     if query.subject:
@@ -212,10 +212,10 @@ def reference(work_id, style):
     with catalog_lock:
         row = db.execute("SELECT info FROM works WHERE id=?", (work_id,)).fetchone()
     work = json.loads(row[0]) if row else None
-    if style == "impasto" and work and work["style"] in ("impression", "post"):
-        return work
-    if (work and work["style"] != style) or (
-        not work and (work_id or style not in STYLES)
+    if (
+        style == "auto"
+        or (work and not compatible(style, work))
+        or (not work and (work_id or style not in STYLES))
     ):
         raise HTTPException(400, "参考画作与流派不匹配，请重新选择。")
     return work
@@ -258,6 +258,11 @@ async def paint(
         with Image.open(io.BytesIO(output)) as result:
             mime = Image.MIME[result.format]
             result.verify()
+        if looks_like_photo_copy(im, sanitized(output)):
+            raise HTTPException(
+                502,
+                "返回图与原照的局部纹理几乎一致，可能只做了调色。已保留上一版，没有自动重试。本次请求可能已计费。",
+            )
     except (OSError, KeyError, ValueError, Image.DecompressionBombError, SyntaxError):
         raise HTTPException(502, "服务返回了损坏的图像，已保留上一版。")
     return Response(output, media_type=mime)

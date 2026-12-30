@@ -3,9 +3,7 @@ import { useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
-  Brush,
   Check,
-  ChevronsLeftRight,
   Expand,
   Sparkles,
   Upload,
@@ -64,17 +62,6 @@ export function StyleStrip({
         <h2>转绘风格</h2>
         <span className="section-rule" />
         <button
-          className={
-            "auto impasto " + (selection === "impasto" ? "picked" : "")
-          }
-          aria-pressed={selection === "impasto"}
-          title="在印象派和后印象派原作中匹配，用厚油彩重画"
-          onClick={() => choose(selection === "impasto" ? "auto" : "impasto")}
-        >
-          <Brush size={15} />
-          厚涂油画
-        </button>
-        <button
           className={"auto " + (selection === "auto" ? "picked" : "")}
           aria-pressed={selection === "auto"}
           onClick={() => choose("auto")}
@@ -104,9 +91,13 @@ export function StyleStrip({
   );
 }
 
-const tour = [436535, 95272, 45434, 136510, 435809, 125234, 437430, 131335];
+const tour = [
+  436535, 95272, 45434, 136510, 435809, 125234, 437430, 131335, 12150, 336318,
+];
 const featured: Record<string, number> = {
   impasto: 436535,
+  watercolor: 12150,
+  pen: 336318,
   impression: 95272,
   ink: 142579,
   renaissance: 435809,
@@ -121,7 +112,6 @@ type Props = {
   selection: string;
   choose: (s: string) => void;
   upload: () => void;
-  demo: () => void;
   sample: (s: string, v: string) => void;
   show: (w: Artwork) => void;
 };
@@ -131,14 +121,15 @@ export function Home({
   selection,
   choose,
   upload,
-  demo,
   sample,
   show,
 }: Props) {
   const [index, setIndex] = useState(0);
   const [override, setOverride] = useState<number>();
-  const work = catalog.works.find((w) => w.id === (override || tour[index]));
   const example = override === -1;
+  const work = catalog.works.find(
+    (w) => w.id === (example ? tour[index] : (override ?? tour[index])),
+  );
   const isPaint = mode === "paint";
   function slide(step: number) {
     setOverride(undefined);
@@ -179,17 +170,11 @@ export function Home({
               </>
             )}
           </p>
-          <div className="upload-actions">
-            <button className="primary upload" onClick={upload}>
-              <Upload size={21} />
-              上传照片
-            </button>
-            {isPaint && (
-              <button className="small-link" onClick={demo}>
-                <ChevronsLeftRight size={17} /> 看厚涂对比
-              </button>
-            )}
-          </div>
+
+          <button className="primary upload" onClick={upload}>
+            <Upload size={21} />
+            上传照片
+          </button>
           <div className="subdued hint">
             或拖放照片至此 <span>·</span> JPG / PNG / WebP，最大 20 MB
           </div>

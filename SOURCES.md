@@ -4,7 +4,7 @@
 
 ## 馆藏图像
 
-34 幅作品来自[克利夫兰艺术博物馆开放馆藏](https://www.clevelandart.org/open-access)与[大都会艺术博物馆开放馆藏](https://www.metmuseum.org/hubs/open-access)。前者只选取 share_license_status 标注 CC0 的记录，后者只选取 isPublicDomain 为真且带公开图像的记录。
+42 幅作品来自[克利夫兰艺术博物馆开放馆藏](https://www.clevelandart.org/open-access)与[大都会艺术博物馆开放馆藏](https://www.metmuseum.org/hubs/open-access)。前者只选取 share_license_status 标注 CC0 的记录，后者只选取 isPublicDomain 为真且带公开图像的记录。
 
 每个 `public/art/编号.jpg` 对应 [server/sources.json](server/sources.json) 中的同一编号。清单保存原文题名、作者、年代、作品类型或媒材、馆方记录、实际图片来源和许可。页面展示的中文标题为本项目译名。画家简介和笔触笔记为本项目整理的简述，画作详情链接到馆方记录。馆方未为本项目背书。
 
@@ -24,7 +24,9 @@
 | food.jpg | [餐食测试](https://images.unsplash.com/photo-1512621776951-a57141f2eefd) |
 | architecture.jpg | [建筑测试](https://images.unsplash.com/photo-1487958449943-2429e8be8625) |
 
-[城市暮色](public/samples/street-impasto.png) 以本项目的 `street.jpg` 为唯一图像输入，使用内置图像生成工具及[这份创作指令](docs/impasto-prompt.txt)制作。此图只供界面展示重绘对比。城市厚涂匹配另收录了毕沙罗的[《冬晨的蒙马特大道》](https://www.metmuseum.org/art/collection/search/437310)，记录见馆藏清单。
+[本地习作对照图](docs/styles.jpg) 使用项目自带的湖景示例和工作室逐项导出的本地画作。[城市暮色](public/samples/street-impasto.png) 采用 `street.jpg` 和[单独的创作指令](docs/impasto-prompt.txt)，由内置图像生成工具制作，保留用于比对测试。
+
+水彩参考包含萨金特的[《多洛米蒂山谷》](https://www.metmuseum.org/art/collection/search/12150)与霍默的[《百慕大的花园与平房》](https://www.metmuseum.org/art/collection/search/11121)等。钢笔速写参考梵高的[《圣玛丽镇的街道》](https://www.metmuseum.org/art/collection/search/336318)、[《麦田》](https://www.metmuseum.org/art/collection/search/335537)和[《祖阿夫兵》](https://www.metmuseum.org/art/collection/search/335536)。原作使用过苇笔、羽毛笔或混合媒材，网站借用其线条节奏和明暗组织来画钢笔速写。
 
 ## 诗句与字体
 

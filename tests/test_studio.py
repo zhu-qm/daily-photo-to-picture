@@ -15,7 +15,7 @@ from PIL import Image
 from server import main
 from server.catalog import NOTES, ROOT, STYLES
 from server.matching import jpeg, sanitized
-from server.painting import canvas_size
+from server.painting import canvas_size, looks_like_photo_copy
 
 GUIDE = {
     "palette": [[8, 46, 36], [156, 172, 116], [248, 223, 190]],
@@ -81,7 +81,12 @@ class Studio(unittest.TestCase):
     def test_works_and_poems(self):
         data = self.client.get("/api/catalog").json()
         self.assertEqual(len(data["works"]), len(NOTES))
-        self.assertEqual(len(data["styles"]), 8)
+        self.assertEqual(len(data["styles"]), 11)
+        self.assertEqual(
+            [s["name"] for s in data["styles"]][-3:], ["厚涂油画", "水彩", "钢笔速写"]
+        )
+        for style in data["styles"]:
+            self.assertTrue((ROOT / "public" / style["cover"][1:]).is_file())
         self.assertEqual({p["lang"] for p in data["poems"]}, {"zh", "en", "fr", "ja"})
         for item in data["works"]:
             self.assertTrue(item["link"].startswith("https://"))
@@ -146,6 +151,8 @@ class Studio(unittest.TestCase):
                 self.assertEqual(m["style"], style)
                 if style == "retro":
                     self.assertIsNone(m["id"])
+                elif style == "impasto":
+                    self.assertIn(NOTES[m["id"]][2], ("post", "impression"))
                 else:
                     self.assertEqual(NOTES[m["id"]][2], style)
         self.assertEqual(0, main.counts("openai")["vision"])
@@ -244,7 +251,7 @@ class Studio(unittest.TestCase):
         for scene in ("城市天际线", "湖光山色", "人物", "宠物"):
             normal = self.recommendation(subject=scene)
             impasto = self.recommendation(subject=scene, style="impasto")
-            self.assertIn(impasto["match"]["style"], {"impression", "post"})
+            self.assertEqual(impasto["match"]["style"], "impasto")
             self.assertEqual(normal["poems"], impasto["poems"])
         for path in ("paint-kit", "paint"):
             r = self.client.post(
@@ -254,6 +261,63 @@ class Studio(unittest.TestCase):
             )
             self.assertEqual(400, r.status_code)
         self.assertEqual(main.counts("openai")["image"], 0)
+
+    def test_every_style_uses_an_original_drawing_brief(self):
+        prompts = set()
+        for style, (title, _, _) in STYLES.items():
+            with self.subTest(style=style):
+                choice = self.recommendation(subject="城市街景", style=style)["match"]
+                result = self.client.post(
+                    "/api/paint-kit",
+                    files=self.file,
+                    data={"style": choice["style"], "work_id": choice["id"] or 0},
+                )
+                with ZipFile(BytesIO(result.content)) as kit:
+                    prompt = kit.read("prompt.txt").decode()
+                    self.assertEqual(
+                        "02-reference.jpg" in kit.namelist(), bool(choice["id"])
+                    )
+                for token in (
+                    title,
+                    "从空白画面起稿",
+                    "禁止保留摄影底层",
+                    "套滤镜",
+                    "重新造型",
+                ):
+                    self.assertIn(token, prompt)
+                if style == "pen":
+                    self.assertIn("交叉线", prompt)
+                if style == "watercolor":
+                    self.assertIn("湿接", prompt)
+                prompts.add(prompt)
+        self.assertEqual(len(prompts), 11)
+
+    def test_rejects_photo_copies_without_retry(self):
+        photo = sanitized(self.file["file"][1])
+        self.assertTrue(looks_like_photo_copy(photo, photo.convert("L").convert("RGB")))
+        self.assertTrue(
+            looks_like_photo_copy(photo, photo.point(lambda n: 0.85 * n + 15))
+        )
+        self.assertFalse(
+            looks_like_photo_copy(
+                sanitized((ROOT / "public/samples/street.jpg").read_bytes()),
+                sanitized((ROOT / "public/samples/street-impasto.png").read_bytes()),
+            )
+        )
+        with patch("server.providers.edit_openai", return_value=jpeg(photo)) as call:
+            r = self.client.post(
+                "/api/paint",
+                files=self.file,
+                data={
+                    "provider": "openai",
+                    "work_id": 336318,
+                    "style": "pen",
+                },
+            )
+        self.assertEqual(r.status_code, 502)
+        self.assertIn("调色", r.json()["detail"])
+        call.assert_awaited_once()
+        self.assertEqual(main.counts("openai")["image"], 1)
 
     def test_export_matches_model_request_without_calling_a_model(self):
         data = {"work_id": 125234, "style": "impasto"}
@@ -283,7 +347,15 @@ class Studio(unittest.TestCase):
         self.assertNotEqual(*images)
         fake = httpx.Response(
             200,
-            json={"data": [{"b64_json": base64.b64encode(images[0]).decode()}]},
+            json={
+                "data": [
+                    {
+                        "b64_json": base64.b64encode(
+                            (ROOT / "public/samples/street-impasto.png").read_bytes()
+                        ).decode()
+                    }
+                ]
+            },
             request=httpx.Request("POST", "https://api.openai.com/v1/images/edits"),
         )
         with (
@@ -326,6 +398,7 @@ class Studio(unittest.TestCase):
 
     def test_two_providers_actual_payloads(self):
         sent = []
+        painted = (ROOT / "public/samples/street-impasto.png").read_bytes()
 
         async def capture(_client, url, **options):
             sent.append((url, options))
@@ -337,9 +410,7 @@ class Studio(unittest.TestCase):
                         {"tags": ["湖水", "unknown", "山峰"], "focus": [0.2, 0.8]}
                     )
                 )
-            payload = {
-                "data": [{"b64_json": base64.b64encode(self.file["file"][1]).decode()}]
-            }
+            payload = {"data": [{"b64_json": base64.b64encode(painted).decode()}]}
             return httpx.Response(200, json=payload, request=httpx.Request("POST", url))
 
         with patch("httpx.AsyncClient.post", capture):
@@ -357,7 +428,7 @@ class Studio(unittest.TestCase):
                 )
                 self.assertEqual(r.status_code, 200, r.content[:80])
                 if provider == "openai":
-                    self.assertEqual(r.content, self.file["file"][1])
+                    self.assertEqual(r.content, painted)
                 else:
                     self.assertEqual(
                         r.json(), {"guide": GUIDE, "model": "deepseek-flash"}

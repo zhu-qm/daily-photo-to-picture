@@ -18,7 +18,7 @@ const browser = await chromium.launch({ executablePath, headless: true });
 const page = await browser.newPage({ viewport: { width: 1366, height: 900 } });
 const issues = [];
 let submitted = 0;
-page.setDefaultTimeout(8500);
+page.setDefaultTimeout(18000);
 page.on("pageerror", (e) => issues.push(e.message));
 page.on("response", (r) => {
   if (r.status() >= 400) issues.push(r.url() + " " + r.status());
@@ -43,6 +43,19 @@ await page.route("**/api/analyze", (route) => {
 });
 const button = (name) => page.getByRole("button", { name, exact: true });
 const click = (name) => button(name).click();
+const styles = [
+  "印象派",
+  "中式水墨",
+  "文艺复兴",
+  "巴洛克",
+  "浮世绘",
+  "包豪斯",
+  "几何抽象",
+  "复古未来",
+  "厚涂油画",
+  "水彩",
+  "钢笔速写",
+];
 async function shot(name) {
   await page.waitForTimeout(530);
   await page.evaluate(() => document.fonts.ready);
@@ -60,7 +73,18 @@ async function ready() {
 try {
   await page.goto(base, { waitUntil: "networkidle" });
   await page.locator(".exhibit .print").waitFor();
+  assert.deepEqual(
+    await page.locator(".style-list button").allTextContents(),
+    styles,
+  );
   await shot("home");
+  for (const style of styles) {
+    await click(style);
+    const art = page.locator(".exhibit .art-crop img");
+    await art.evaluate((img) => img.decode());
+    assert.equal(await page.locator("dialog").count(), 0);
+  }
+  await click("智能匹配");
   await click("下一幅");
   await click("欣赏馆藏原作");
   await page.getByText("画法观察").waitFor();
@@ -142,6 +166,22 @@ try {
   await click("生活海报");
   await shot("mobile-poem");
   await click("艺术转绘");
+  // An exported study must be painted on a fresh canvas. Input and sampling
+  // canvases may read pixels, but must never be exported as the painting.
+  await page.evaluate(() => {
+    const drawn = new WeakSet();
+    const draw = CanvasRenderingContext2D.prototype.drawImage;
+    CanvasRenderingContext2D.prototype.drawImage = function (...args) {
+      drawn.add(this.canvas);
+      return draw.apply(this, args);
+    };
+    const save = HTMLCanvasElement.prototype.toBlob;
+    window.studySurfaces = [];
+    HTMLCanvasElement.prototype.toBlob = function (...args) {
+      if (args[1] === "image/png") window.studySurfaces.push(!drawn.has(this));
+      return save.apply(this, args);
+    };
+  });
   const files = [
     "lake",
     "street",
@@ -170,16 +210,12 @@ try {
       .first()
       .selectOption({ label: subjects[idx] });
     await ready();
-    for (const [i, style] of [
-      "印象派",
-      "中式水墨",
-      "文艺复兴",
-      "巴洛克",
-      "浮世绘",
-      "包豪斯",
-      "几何抽象",
-      "复古未来",
-    ].entries()) {
+    assert.deepEqual(
+      await page.locator(".style-list button").allTextContents(),
+      styles,
+    );
+    const outputs = new Set();
+    for (const [i, style] of styles.entries()) {
       await click(style);
       await ready();
       if (i == 7)
@@ -191,18 +227,33 @@ try {
         const img = document.querySelector(".viewer>img");
         return img?.src !== src && img?.complete && img.naturalWidth > 0;
       }, old);
+      const image = page.locator(".viewer>img").first();
+      const bytes = await image.evaluate(async (img) => {
+        const data = await (await fetch(img.src)).blob();
+        return data.size;
+      });
+      assert.ok(bytes > 5000);
+      outputs.add(bytes);
+      assert.ok((await page.locator(".used").innerText()).includes(style));
       if (f === "portrait" && i === 2) {
         await click("对比原照");
         await shot("portrait");
         await click("关闭对比");
       }
     }
-    console.log(f, "8/8");
+    assert.equal(outputs.size, styles.length);
+    console.log(f, styles.length + " styles passed");
     await click("返回首页");
   }
   assert.deepEqual(issues, []);
+  assert.deepEqual(
+    await page.evaluate(() => window.studySurfaces),
+    Array(files.length * styles.length).fill(true),
+  );
   console.log(
-    "Passed 56 local renderings, themes, downloads, gallery and recovery.",
+    "Passed",
+    files.length * styles.length,
+    "fresh canvas renderings, themes, downloads, gallery and recovery.",
   );
   await verifyDeepSeek(browser, base, dir);
   await verifyPainting(browser, base, dir);

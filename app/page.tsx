@@ -28,7 +28,6 @@ import {
   Modal,
   Detail,
   Gallery,
-  ImpastoDemo,
   providerNames,
   SelectProvider,
   SettingsDialog,
@@ -97,8 +96,7 @@ export default function Studio() {
     [busy, working] = useState(""),
     [note, notify] = useState(""),
     [error, setError] = useState("");
-  const [compare, setCompare] = useState(false),
-    [demo, showDemo] = useState(false);
+  const [compare, setCompare] = useState(false);
   const [preview, setPreview] = useState<Blob>(),
     [saved, setSaved] = useState(false);
   const originalURL = useImage(photo?.file),
@@ -380,7 +378,7 @@ export default function Studio() {
     const body = new FormData();
     body.append("file", file, "photo.jpg");
     body.append("work_id", String(m.id || 0));
-    body.append("style", style === "impasto" ? style : m.style);
+    body.append("style", m.style);
     return body;
   }
   function exportKit() {
@@ -400,7 +398,6 @@ export default function Studio() {
         const r = a === analysis ? result : await recommend(a);
         const m = r.match,
           ref = workById(m.id);
-        const recipe = style === "impasto" ? { ...m, style } : m;
         const subjects = subject ? [subject] : a.tags;
         let blob: Blob;
         let guide: PaintGuide | undefined;
@@ -408,7 +405,7 @@ export default function Studio() {
         if (image === "local") {
           working("正在铺色与刻画笔触");
           await new Promise((resolve) => setTimeout(resolve, 40));
-          blob = await study(photo.file, recipe, undefined, subjects);
+          blob = await study(photo.file, m, undefined, subjects);
         } else {
           working(
             (image === "deepseek"
@@ -425,7 +422,7 @@ export default function Studio() {
             guide = plan.guide;
             if (!guide) throw Error("缺少 DeepSeek 画法参数，已保留上一版。");
             working("正在按 DeepSeek 的建议在本地绘制");
-            blob = await study(photo.file, recipe, guide, subjects);
+            blob = await study(photo.file, m, guide, subjects);
             model = plan.model + " 指导 · 本地绘制";
           } else {
             blob = await response.blob();
@@ -603,7 +600,6 @@ export default function Studio() {
           selection={style}
           choose={setStyle}
           show={(work) => show({ work })}
-          demo={() => showDemo(true)}
           upload={upload}
           sample={(s, v) =>
             begin(
@@ -694,7 +690,16 @@ export default function Studio() {
                 <div className="used">
                   <span>
                     {painting.model} ·{" "}
-                    {painting.style === "impasto" && "厚涂油画 · "}
+                    {catalog.styles.find(
+                      (s) =>
+                        s.id ===
+                        (painting.style === "auto"
+                          ? painting.match.style
+                          : painting.style),
+                    )?.name ||
+                      detail?.movement ||
+                      "艺术转绘"}{" "}
+                    ·{" "}
                     {detail
                       ? detail.author + "《" + detail.title + "》"
                       : "仅按流派转绘"}
@@ -813,10 +818,7 @@ export default function Studio() {
                     <button onClick={() => setConfig(true)}>模型设置</button>
                   </p>
                   <div className="kit-row">
-                    <button onClick={() => showDemo(true)}>
-                      <ChevronsLeftRight size={16} />
-                      看厚涂对比
-                    </button>
+                    <span>含原照副本与重绘指令</span>
                     <button
                       disabled={!result}
                       onClick={exportKit}
@@ -972,16 +974,6 @@ export default function Studio() {
           image={image}
           pick={selectProvider}
           close={() => setConfig(false)}
-        />
-      )}
-      {demo && (
-        <ImpastoDemo
-          close={() => showDemo(false)}
-          choose={() => {
-            setStyle("impasto");
-            showDemo(false);
-            if (!photo) notify("已选厚涂油画，请上传照片或选择示例");
-          }}
         />
       )}
       {matchInfo && <Detail {...matchInfo} close={() => show(undefined)} />}

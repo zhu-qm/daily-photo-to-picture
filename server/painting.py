@@ -1,5 +1,7 @@
 """Shared art direction for image edits and the downloadable reference set."""
 
+from PIL import Image
+
 from .catalog import STYLES
 
 IMPASTO = (
@@ -22,6 +24,10 @@ MEDIA = {
     "abstract": "根据原物的边界划分相互咬合的几何平面，用色块的比例与冷暖构成空间，避开机械的像素马赛克。",
     "retro": "重新设计成复古未来主义丝网印刷插画。提炼物体剪影，以套色、半调和流线区分体积与景深。",
     "impasto": IMPASTO,
+    "watercolor": "在冷压水彩纸上先规划纸白的形状。大笔湿接天空、远景和反光，靠水色自然渗开融合相邻色块，"
+    "留出少量回水边、沉淀与干纸飞白。等纸干后用透明罩色建立体积，清晰硬边只在焦点出现。不要油彩浮雕或统一描线。",
+    "pen": "以钢笔和单色墨水在米白纸上写生。用有取舍的长线确定透视和大轮廓，省略受光一侧的线，"
+    "按体面转折组织成组排线、交叉线和零星点簇。白纸为光，线条密度表示灰度。只借鉴参考作品的线性节奏，禁止灰色铺底、照片提边和套色。",
 }
 
 
@@ -32,6 +38,7 @@ def art_direction(work, style):
             f"第二张图仅为画法参考。想象{work['author']}在《{work['title']}》"
             f"（{work['date']}，{work['movement']}）的创作时期来到第一张图的现场。"
             f"观察其用色、笔触尺度、边缘和疏密关系。{work['brush']}"
+            "按下文指定的媒材重新组织这些笔法。"
             "只迁移画法，不移植参考画里的景物、构图、人物、题字或画框。"
         )
     if style in STYLES:
@@ -50,7 +57,8 @@ def repaint_prompt(work, style):
             ),
             art_direction(work, style),
             (
-                "先把前、中、远景归纳为几组明暗大形，再按不同物体的结构重新铺色与造型。"
+                "把照片看作现场写生对象。先把前、中、远景归纳为几组明暗大形，再按不同物体的结构重新造型。"
+                "按所选画法主动取舍次要细节，用线条、笔势、留白或色面重新组织空间和视觉重心。"
                 "天空、背景、主体、边缘都须从头画过。省去镜头记录的碎细节，明暗交界有虚实，"
                 "只在关键识别点用细笔。每处纹理都来自其所在的笔画。"
                 "禁止保留摄影底层、套滤镜、给照片描边、全图覆盖相同肌理或等距笔刷。"
@@ -67,3 +75,36 @@ def canvas_size(photo, model):
     w, h = photo.size
     short = max(512, 16 * round(96 * min(w, h) / max(w, h)))
     return f"1536x{short}" if w >= h else f"{short}x1536"
+
+
+def looks_like_photo_copy(photo: Image.Image, result: Image.Image) -> bool:
+    """Flag a near-copy even under changes to global brightness, contrast or hue.
+
+    Compare signed luminance differences at two scales. Require a near-perfect
+    match at both so merely preserving the horizon or silhouette is fine.
+    This is a duplicate check, not a judgement of artistic merit.
+    """
+    for side in (144, 320):
+        factor = side / max(photo.size)
+        size = tuple(max(2, round(length * factor)) for length in photo.size)
+        original, painted = (
+            im.resize(size, Image.Resampling.BOX).convert("L").tobytes()
+            for im in (photo, result)
+        )
+        if original == painted:
+            continue
+        # Suppress the effect of any one high-contrast edge.
+        a2 = b2 = dot = 0
+        width = size[0]
+        for i in range(0, len(original) - width, 2):
+            if i % width == width - 1:
+                continue
+            for j in (i + 1, i + width):
+                a = max(-35, min(35, original[i] - original[j]))
+                b = max(-35, min(35, painted[i] - painted[j]))
+                a2 += a * a
+                b2 += b * b
+                dot += a * b
+        if not a2 or not b2 or dot < 0.985 * (a2 * b2) ** 0.5:
+            return False
+    return True

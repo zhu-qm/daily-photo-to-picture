@@ -50,23 +50,17 @@ export async function verifyPainting(browser, base, dir) {
   };
   try {
     await page.goto(base, { waitUntil: "networkidle" });
-    await click("看厚涂对比");
-    await page
-      .locator("dialog .viewer>img")
-      .first()
-      .evaluate((img) => img.decode());
-    await page.getByLabel("原图对比位置").fill("28");
-    await shot("oil-demo");
-    await click("看完整画作");
-    assert.equal(await page.locator(".comparison").count(), 0);
-    await click("选用厚涂油画");
+    const cards = page.locator(".style-list button");
+    const oil = cards.filter({ hasText: "厚涂油画" });
+    await oil.waitFor();
+    assert.equal(await cards.count(), 11);
+    assert.equal(await page.getByRole("button", { name: /厚涂/ }).count(), 1);
+    await oil.click();
+    assert.equal(await page.locator("dialog").count(), 0);
     await click("示例 · 城市天际线");
     await page.locator(".controls .match").waitFor();
     await page.locator(".match").getByText("冬晨的蒙马特大道").waitFor();
-    assert.equal(
-      await page.locator(".impasto").getAttribute("aria-pressed"),
-      "true",
-    );
+    assert.equal(await oil.getAttribute("aria-pressed"), "true");
     const kit = page.waitForEvent("download");
     await click("下载重绘素材");
     const archive = await kit;
@@ -109,14 +103,11 @@ export async function verifyPainting(browser, base, dir) {
       .locator(".used")
       .getByText(/整幅重绘.*厚涂油画/)
       .waitFor();
-    assert.equal(
-      await page.locator(".impasto").getAttribute("aria-pressed"),
-      "true",
-    );
+    assert.equal(await oil.getAttribute("aria-pressed"), "true");
     assert.equal(edits, 1);
     assert.deepEqual(errors, []);
     console.log(
-      "Impasto sample, local painting, photo kit, mocked full edit and recovery passed.",
+      "Unified style grid, local painting, photo kit, mocked full edit and recovery passed.",
     );
   } catch (e) {
     await page.screenshot({ path: dir + "/oil-failed.png", fullPage: true });

@@ -375,18 +375,13 @@ nav .current:after {
   background: color-mix(in srgb, var(--button) 88%, black);
   transform: translateY(-1px);
 }
-.upload-actions,
 .kit-row {
   display: flex;
   align-items: center;
   gap: clamp(12px, 2vw, 30px);
 }
-.upload-actions button,
 .section-head .auto {
   white-space: nowrap;
-}
-.upload-actions .small-link {
-  padding-top: 12px;
 }
 .upload {
   margin: clamp(23px, 2.2vw, 38px) 0 14px;
@@ -596,11 +591,16 @@ small {
   border-color: color-mix(in srgb, var(--accent) 42%, transparent);
 }
 .style-list {
-  display: grid;
-  grid-template-columns: repeat(8, minmax(0, 1fr));
-  gap: clamp(12px, 1.23vw, 23px);
+  --cols: 11;
+  --gutter: clamp(10px, 1.1vw, 20px);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--gutter);
 }
 .style-list button {
+  width: calc((100% + var(--gutter)) / var(--cols) - var(--gutter) - 0.1px);
+  min-width: 0;
   display: flex;
   flex-direction: column;
   font: 550 15px var(--serif);
@@ -930,8 +930,8 @@ select {
   letter-spacing: 0;
 }
 .compact .style-list {
-  grid-template-columns: repeat(4, 1fr);
-  gap: 12px;
+  --cols: 4;
+  --gutter: 11px;
 }
 .compact .style-list span {
   aspect-ratio: 1.68;
@@ -995,24 +995,6 @@ select {
   gap: 6px;
   font-size: 13px;
   color: var(--soft);
-}
-.paint-demo {
-  aspect-ratio: 1500 / 923;
-  width: 100%;
-  max-height: 56vh;
-  justify-self: center;
-  background: var(--wash);
-  overflow: hidden;
-}
-.paint-demo + .title-row {
-  font-size: 14px;
-}
-.compact .section-head {
-  gap: 8px;
-}
-.compact .auto {
-  padding-inline: 9px;
-  gap: 5px;
 }
 .verse {
   background: var(--wash);
@@ -1347,8 +1329,8 @@ dialog::backdrop,
     width: 44px;
   }
   .style-list {
-    grid-template-columns: repeat(4, 1fr);
-    gap: 18px;
+    --cols: 6;
+    --gutter: 16px;
   }
   .style-list span {
     aspect-ratio: 1.7;
@@ -1513,7 +1495,9 @@ dialog::backdrop,
     font-size: 20px;
   }
   .style-list {
-    gap: 14px 10px;
+    --cols: 4;
+    --gutter: 10px;
+    row-gap: 14px;
   }
   .style-list button {
     font-size: 12px;
@@ -1638,42 +1622,21 @@ dialog::backdrop,
     font-size: 13px;
   }
   .compact .style-list {
-    gap: 8px;
+    --gutter: 8px;
   }
   .controls {
     padding: 13px;
   }
 }
-@media (max-width: 1020px) {
-  .upload-actions .upload:not(:only-child) {
-    padding-inline: 22px;
-    width: auto;
-  }
-}
-@media (max-width: 740px) {
-  .upload-actions {
-    justify-content: center;
-  }
-  .upload-actions .upload:not(:only-child) {
-    width: 54%;
-  }
-  .section-head .auto {
-    gap: 4px;
-    padding-inline: 7px;
-  }
-  .section-head {
-    gap: 6px;
-  }
-  .section-head .auto > svg:last-child:not(:first-child) {
-    display: none;
+@media (min-width: 891px) and (max-width: 1080px) {
+  .home .style-list button {
+    font-size: 13px;
+    letter-spacing: 0;
   }
 }
 @media (max-width: 370px) {
-  .section-head .auto svg {
-    display: none;
-  }
   .kit-row {
-    font-size: 12px;
+    font-size: 11px;
   }
 }
 @media (prefers-reduced-motion: reduce) {

@@ -36,4 +36,4 @@
 
 [选句表](server/poems.py)逐条记录语种、作者、篇名、原文与查阅地址。中文依据维基文库所列唐诗版本，按汉语习惯简体展示、按诗行断开。《早发白帝城》的“啼不住”采用所引页面注明的异文。《过故人庄》随版本作“开筵”。日文选自[《芭蕉俳句全集》](https://ja.wikisource.org/wiki/芭蕉俳句全集)，保留原文用字。法文选自阿波利奈尔的诗集，英文选句链接原始语种的可读版本。只引用短句，全文通过出处访问。跨地区再发布前请核对当地使用条件。
 
-Noto Serif SC、Noto Serif JP、Ma Shan Zheng、Cormorant Garamond 通过 Fontsource 本地打包，许可文件保存在 [public/licenses](public/licenses)。图标使用 [Lucide](https://lucide.dev/license)。其他依赖及版本见 package-lock.json 和 requirements.txt。
+Noto Serif SC、Noto Serif JP、Ma Shan Zheng、Cormorant Garamond 通过 Fontsource 本地打包，许可文件保存在 [public/licenses](public/licenses)。图标使用 [Lucide](https://lucide.dev/license)。画廊备份使用 [zip.js](public/licenses/zip-js.txt) 读写 ZIP，使用 [Zod](public/licenses/zod.txt) 校验数据。其他依赖及版本见 package-lock.json 和 requirements.txt。

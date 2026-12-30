@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { verifyCloudGallery } from "./gallery.mjs";
 import { readFileSync } from "node:fs";
 
 // Only the deliberately mocked image edit can reach /api/paint here.
@@ -302,6 +303,7 @@ export async function verifyPainting(browser, base, dir) {
       .locator(".used")
       .getByText(/整幅重绘.*厚涂油画/)
       .waitFor();
+    await verifyCloudGallery(browser, base, page);
     assert.deepEqual(errors, []);
     console.log(
       "Unified style grid, local painting, photo kit, mocked full edit and recovery passed.",

@@ -845,6 +845,9 @@ export default function Studio() {
         </div>
       ) : gallery ? (
         <Gallery
+          catalog={catalog}
+          run={run}
+          notify={notify}
           open={fromGallery}
           upload={upload}
           close={() => setGallery(false)}

@@ -1130,7 +1130,7 @@ dialog::backdrop,
 }
 .dialog-body p,
 .detail p,
-.gallery > p {
+.gallery-tools p {
   color: var(--soft);
   line-height: 1.85;
   font-size: 14px;
@@ -1205,8 +1205,46 @@ dialog::backdrop,
 .gallery h1 {
   font-size: 32px;
 }
-.gallery > p {
-  margin: 17px 0 30px;
+.gallery h1 small {
+  color: var(--soft);
+  font: 400 14px system-ui;
+  white-space: nowrap;
+  margin-left: 14px;
+}
+.gallery-tools,
+.gallery-tools > div {
+  display: flex;
+  align-items: center;
+  gap: 22px;
+}
+.gallery-tools {
+  justify-content: space-between;
+  margin: 12px 0 26px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.gallery-tools button {
+  white-space: nowrap;
+  color: var(--accent);
+  font-size: 14px;
+  min-height: 40px;
+}
+.gallery-tools button:hover:not(:disabled) {
+  text-decoration: underline;
+  text-underline-offset: 5px;
+}
+.backup-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.backup-strip img {
+  background: var(--wash);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  width: 100%;
+  aspect-ratio: 0.88;
+  object-fit: contain;
 }
 .items {
   display: grid;
@@ -1236,6 +1274,8 @@ dialog::backdrop,
 }
 .gallery-name {
   display: grid;
+  min-width: 0;
+  overflow-wrap: anywhere;
   text-align: left;
   font: 600 18px var(--serif);
 }
@@ -1652,8 +1692,18 @@ dialog::backdrop,
     min-height: 39px;
     font-size: 14px;
   }
-  .gallery > p {
-    margin-bottom: 17px;
+  .gallery-tools {
+    display: grid;
+    gap: 6px;
+    margin: 12px 0 17px;
+    padding-bottom: 6px;
+  }
+  .gallery-tools p {
+    font-size: 13px;
+  }
+  .gallery h1 small {
+    margin-left: 8px;
+    font-size: 12px;
   }
   .items {
     gap: 14px;

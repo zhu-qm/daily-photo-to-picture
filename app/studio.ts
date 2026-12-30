@@ -51,7 +51,8 @@ export type Catalog = {
   poems: Poem[];
 };
 export type Analysis = {
-  provider: Provider;
+  // Retired providers can appear in saved metadata, never in active settings.
+  provider: Provider | "qwen";
   model: string;
   features: Record<string, unknown>;
   tags: string[];
@@ -135,6 +136,72 @@ const db = () =>
 export async function historyList(): Promise<Entry[]> {
   const database = await db();
   return (await database.getAll("works")).sort((a, b) => b.time - a.time);
+}
+export type GalleryCopy = {
+  works: Entry[];
+  photos: Map<string, Blob>;
+};
+
+// Read the two stores together, even if another tab deletes a work mid-export.
+export async function galleryCopy(): Promise<GalleryCopy> {
+  const t = (await db()).transaction(["works", "photos"]);
+  const photos = t.objectStore("photos");
+  const [works, keys, files] = await Promise.all([
+    t.objectStore("works").getAll() as Promise<Entry[]>,
+    photos.getAllKeys() as Promise<string[]>,
+    photos.getAll() as Promise<Blob[]>,
+    t.done,
+  ]);
+  return { works, photos: new Map(keys.map((key, i) => [key, files[i]])) };
+}
+
+export function additions(current: Entry[], incoming: Entry[]) {
+  // The initial save replaces an upload draft under the same id. Keep both
+  // revisions when merging a pre-save backup with a post-save gallery.
+  const revision = (e: Entry) => e.id.split("~")[0] + "~" + e.time;
+  const seen = new Set(current.map(revision));
+  const ids = new Set(current.map((e) => e.id));
+  const result: Entry[] = [];
+  for (const entry of incoming) {
+    const key = revision(entry);
+    if (seen.has(key)) continue;
+    const id = ids.has(entry.id) ? key : entry.id;
+    result.push({ ...entry, id });
+    ids.add(id);
+    seen.add(key);
+  }
+  return result;
+}
+
+export async function mergeGallery(copy: GalleryCopy) {
+  // Recheck after confirmation under the write lock. Decode/ZIP work must
+  // already be complete so that the browser cannot auto-commit between files.
+  const t = (await db()).transaction(["works", "photos"], "readwrite");
+  const works = t.objectStore("works"),
+    photos = t.objectStore("photos");
+  try {
+    const incoming = additions(await works.getAll(), copy.works);
+    for (const key of new Set(incoming.map((e) => e.source))) {
+      if (!(await photos.count(key)))
+        await photos.add(copy.photos.get(key)!, key);
+    }
+    for (const entry of incoming) await works.add(entry);
+    await t.done;
+    return incoming.length;
+  } catch (error) {
+    // A synchronous clone/quota error must roll back earlier inserts too.
+    try {
+      t.abort();
+    } catch {
+      /* already aborted */
+    }
+    await t.done.catch(() => {});
+    throw Error(
+      error instanceof DOMException && error.name === "QuotaExceededError"
+        ? "浏览器空间不足，导入已撤销。请释放空间后重试，勿清除站点数据。"
+        : "画廊写入失败，未导入任何作品。请检查浏览器的存储权限和剩余空间。",
+    );
+  }
 }
 export async function archive(entry: Entry, source: Blob) {
   const t = (await db()).transaction(["works", "photos"], "readwrite");

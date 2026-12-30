@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { verifyCloudGallery } from "./gallery.mjs";
 
 // Exercise the real renderer, storage and selection controls. Intercept both
 // cloud routes before navigation so this also works on a configured instance.
@@ -130,6 +131,7 @@ export async function verifyDeepSeek(browser, base, dir) {
     await page.locator(".wait").waitFor({ state: "hidden" });
     await page.locator(".verse").getByText("山居秋暝").waitFor();
     assert.deepEqual([analyses, plans], [2, 3]);
+    await verifyCloudGallery(browser, base, page);
     assert.deepEqual(errors, []);
     console.log(
       "DeepSeek: selection, two palettes, failure, history and poster verified with simulated cloud responses.",

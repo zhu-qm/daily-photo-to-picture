@@ -4,18 +4,25 @@ import {
   BookOpen,
   Check,
   ChevronsLeftRight,
+  Download,
   ExternalLink,
   ImagePlus,
   Trash2,
+  Upload,
   X,
 } from "lucide-react";
+import type { PendingImport } from "./backup";
 import {
   type Artwork,
+  type Catalog,
   type Entry,
   type Provider,
   type Settings,
   cloudProviders,
+  additions,
+  download,
   historyList,
+  mergeGallery,
   forget,
   modes,
 } from "./studio";
@@ -321,34 +328,104 @@ function GalleryItem({
     </article>
   );
 }
+function BackupThumb({ file }: { file: Blob }) {
+  const url = useImage(file);
+  return <img alt="" src={url} />;
+}
+
 export function Gallery({
   open,
   upload,
   close,
   fail,
+  catalog,
+  run,
+  notify,
 }: {
   open: (entry: Entry) => void;
   upload: () => void;
   close: () => void;
   fail: (e: unknown) => void;
+  catalog: Catalog;
+  run: (message: string, task: () => Promise<void>) => Promise<void>;
+  notify: (message: string) => void;
 }) {
   const [rows, set] = useState<Entry[]>(),
-    [deleting, del] = useState<Entry>();
+    [deleting, del] = useState<Entry>(),
+    [pending, preview] = useState<PendingImport>();
+  const picker = useRef<HTMLInputElement>(null);
+  const incoming = pending ? additions(rows ?? [], pending.works) : [];
   useEffect(() => {
     historyList().then(set).catch(fail);
   }, []);
+  function backup() {
+    run("正在打包画廊，请保持页面打开", async () => {
+      const { exportGallery } = await import("./backup");
+      const { blob, count } = await exportGallery(catalog);
+      const stamp = new Date().toLocaleDateString("sv-SE");
+      download(blob, "画廊备份-" + stamp);
+      notify(
+        "已打包 " + count + " 件作品，请在下载中确认 ZIP 文件并妥善保管。",
+      );
+    });
+  }
+  function inspect(file: File) {
+    run("正在核对作品和照片，请保持页面打开", async () => {
+      const { inspectBackup } = await import("./backup");
+      const copy = await inspectBackup(file, catalog);
+      set(await historyList());
+      preview(copy);
+    });
+  }
+  function restore(copy: PendingImport) {
+    preview(undefined);
+    run("正在合并画廊", async () => {
+      const added = await mergeGallery(copy);
+      set(await historyList());
+      const skipped = copy.works.length - added;
+      notify(
+        `已导入 ${added} 件作品${skipped ? "，跳过 " + skipped + " 件重复记录" : ""}。`,
+      );
+    });
+  }
   return (
     <main className="inner gallery">
       <div className="title-row">
-        <h1>我的画廊</h1>
+        <h1>我的画廊{rows && <small>{rows.length} 件</small>}</h1>
         <button className="primary" onClick={upload}>
           <ImagePlus size={17} />
           新建作品
         </button>
       </div>
-      <p>
-        作品与草稿仅存于当前浏览器。清除网站数据将同时移除它们，请及时下载重要作品。
-      </p>
+      <div className="gallery-tools">
+        <p>作品仅存于此浏览器。请定期备份，妥善保管含照片副本的 ZIP 文件。</p>
+        <div>
+          <button
+            disabled={!rows?.length}
+            onClick={backup}
+            title="含照片副本、画作和编辑信息，请妥善保管"
+          >
+            <Download size={16} />
+            导出备份
+          </button>
+          <button disabled={!rows} onClick={() => picker.current?.click()}>
+            <Upload size={16} />
+            导入备份
+          </button>
+          <input
+            ref={picker}
+            hidden
+            type="file"
+            accept=".zip,application/zip"
+            aria-label="选择画廊备份"
+            onChange={(e) => {
+              const file = e.currentTarget.files?.[0];
+              e.currentTarget.value = "";
+              if (file) inspect(file);
+            }}
+          />
+        </div>
+      </div>
       {rows?.length === 0 && (
         <div className="empty">
           <BookOpen size={40} strokeWidth={1.25} />
@@ -366,6 +443,36 @@ export function Gallery({
           />
         ))}
       </div>
+      {pending && (
+        <Modal title="导入画廊备份" close={() => preview(undefined)}>
+          <p>
+            {new Date(pending.created).toLocaleDateString("zh-CN")} ·{" "}
+            {pending.works.length} 件作品 · {pending.photos.size} 张原照
+          </p>
+          <div className="backup-strip">
+            {(incoming.length ? incoming : pending.works)
+              .slice(0, 4)
+              .map((e) => (
+                <BackupThumb file={e.thumb} key={e.id} />
+              ))}
+          </div>
+          <p>
+            {incoming.length
+              ? `将新增 ${incoming.length} 件${pending.works.length > incoming.length ? "，跳过 " + (pending.works.length - incoming.length) + " 件重复记录" : ""}。已有作品全部保留。`
+              : "这些作品已在画廊中，无需重复导入。"}
+          </p>
+          <div className="actions">
+            <button onClick={() => preview(undefined)}>
+              {incoming.length ? "取消" : "返回画廊"}
+            </button>
+            {!!incoming.length && (
+              <button className="primary" onClick={() => restore(pending)}>
+                确认导入
+              </button>
+            )}
+          </div>
+        </Modal>
+      )}
       {deleting && (
         <Modal title="删除这件作品？" close={() => del(undefined)}>
           <p>此操作无法撤销，其他版本仍会保留。</p>

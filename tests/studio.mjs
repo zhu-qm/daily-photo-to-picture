@@ -1,4 +1,5 @@
 import { chromium } from "playwright-core";
+import { verifyGallery } from "./gallery.mjs";
 import { verifyDeepSeek } from "./deepseek.mjs";
 import { verifyPainting } from "./painting.mjs";
 import assert from "node:assert/strict";
@@ -415,6 +416,7 @@ try {
   );
   await verifyDeepSeek(browser, base, dir);
   await verifyPainting(browser, base, dir);
+  await verifyGallery(browser, base, dir);
 } catch (e) {
   await page
     .screenshot({ path: dir + "/failed.png", fullPage: true })

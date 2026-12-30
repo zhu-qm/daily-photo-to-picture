@@ -45,8 +45,11 @@ type Drawing = {
 
 // Follow the boundaries of broad value masses. Link adjacent intersections
 // into paths before inking, so a contour can change weight or break off.
-function contours(
-  field: ReturnType<typeof patches>,
+export function contours(
+  field: Pick<
+    ReturnType<typeof patches>,
+    "lum" | "cols" | "rows" | "dx" | "dy"
+  >,
   level: number,
   paint: (line: number[][]) => void,
 ) {

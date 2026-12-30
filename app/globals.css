@@ -13,6 +13,7 @@ body {
 }
 button,
 input,
+textarea,
 select {
   font: inherit;
   color: inherit;
@@ -50,6 +51,7 @@ button:active:not(:disabled) {
 button:focus-visible,
 select:focus-visible,
 input:focus-visible,
+textarea:focus-visible,
 a:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 4px;
@@ -660,53 +662,34 @@ small {
 }
 .demo-card {
   height: 100%;
-  background: #fffaf0;
-  width: 53%;
+  max-width: 61%;
+  aspect-ratio: 3/4;
   position: absolute;
   top: 0;
-  display: flex;
-  flex-direction: column;
   box-shadow: 1px 8px 30px rgba(var(--shadow), 0.18);
-  color: #2b3229;
 }
-.demo-back {
-  transform: rotate(8deg);
-  right: 5%;
-  top: 2%;
-  height: 93%;
-  justify-content: space-between;
-  padding: 4%;
-  font: italic 31px var(--latin);
-}
-.demo-back img {
-  height: 81%;
+.demo-card img {
   width: 100%;
-  object-fit: cover;
+  height: 100%;
+  object-fit: contain;
 }
-.demo-front {
-  left: 10%;
-  transform: rotate(-6deg);
-  gap: 5%;
-  padding: 2%;
+.demo-back,
+.demo-back:active:not(:disabled) {
+  right: 3%;
+  top: 5%;
+  height: 91%;
+  transform: rotate(8deg);
 }
-.demo-front img {
-  object-fit: cover;
-  width: 80%;
-  aspect-ratio: 1;
-  border-radius: 50%;
+.demo-front,
+.demo-front:active:not(:disabled) {
+  left: 5%;
+  transform: rotate(-5deg);
 }
-.demo-front div {
-  writing-mode: vertical-rl;
-  display: flex;
-  align-items: center;
-  flex-direction: column;
-  gap: 10px;
-  height: 32%;
-  font: 500 clamp(14px, 1.15vw, 18px)/1.8 var(--serif);
+.demo-back:hover:not(:disabled) {
+  transform: rotate(6deg) translateY(-6px);
 }
-.demo-front small {
-  color: #50463a;
-  font-size: 11px;
+.demo-front:hover:not(:disabled) {
+  transform: rotate(-3deg) translateY(-6px);
 }
 .poster-info {
   border-top: 1px solid var(--line);
@@ -801,11 +784,117 @@ small {
 .poster-preview {
   aspect-ratio: 3/4;
   width: auto;
+  user-select: none;
 }
-.poster-preview {
+.poster-preview.fit-cover::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 50%;
+  z-index: 1;
   touch-action: none;
   cursor: move;
-  user-select: none;
+}
+.poster-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--soft);
+  font-size: 14px;
+}
+.poster-desk .artboard {
+  height: clamp(525px, 72vh, 835px);
+}
+.poster-controls {
+  gap: 16px;
+}
+.poster-source {
+  display: flex;
+  gap: 13px;
+  align-items: center;
+  border-block: 1px solid var(--line);
+  padding-block: 14px;
+}
+.poster-source img {
+  width: 62px;
+  height: 53px;
+  object-fit: cover;
+  border-radius: 4px;
+}
+.poster-source div {
+  flex: 1;
+  display: grid;
+  gap: 4px;
+}
+.poster-source strong {
+  font: 600 16px var(--serif);
+}
+.poster-controls small,
+.attribution button {
+  color: var(--soft);
+  font-size: 12px;
+}
+.poster-source button {
+  gap: 3px;
+}
+.refine {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+.refine small {
+  width: 100%;
+}
+.lettering {
+  display: grid;
+  gap: 10px;
+  border-top: 1px solid var(--line);
+  padding-block: 14px 4px;
+}
+.lettering textarea {
+  width: 100%;
+  min-width: 0;
+  resize: vertical;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 10px 14px;
+  font: 500 16px/1.7 var(--serif);
+  letter-spacing: 0.05em;
+}
+.lettering textarea::placeholder {
+  color: var(--soft);
+  opacity: 0.9;
+}
+.lettering small[role="alert"] {
+  color: var(--accent);
+}
+.lettering .verse {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: none;
+  padding: 0;
+}
+.lettering .verse button {
+  text-align: left;
+  gap: 5px;
+  min-width: 0;
+}
+.attribution button > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.attribution svg,
+.attribution button + button {
+  flex-shrink: 0;
+}
+.poster-controls,
+.lettering,
+.lettering .title-row,
+.attribution {
+  min-width: 0;
 }
 .viewer .original,
 .comparison {
@@ -1592,14 +1681,25 @@ dialog::backdrop,
     height: clamp(270px, 74vw, 360px);
     max-width: 440px;
   }
-  .demo-front div {
-    font-size: 12px;
+  .poster-desk .artboard {
+    height: auto;
+    aspect-ratio: 3/4;
+    min-height: 0;
+    padding: 14px;
   }
-  .demo-front small {
-    font-size: 9px;
+  .poster-preview {
+    width: 100%;
+    height: auto;
   }
-  .demo-back {
-    font-size: 21px;
+  .poster-source img {
+    width: 48px;
+    height: 45px;
+  }
+  .poster-source {
+    gap: 9px;
+  }
+  .poster-controls .title-row {
+    gap: 8px;
   }
   .poster-info > div {
     grid-template-columns: 1fr 1fr;

@@ -146,7 +146,7 @@ export function Home({
         <section className="welcome">
           <div className="kicker">
             <i />
-            {isPaint ? "PHOTO TO ART" : "PHOTO & POETRY"}
+            {isPaint ? "PHOTO TO ART" : "PHOTO & ILLUSTRATION"}
           </div>
           <h1>
             {isPaint ? "让日常，" : "让生活，"}
@@ -164,9 +164,9 @@ export function Home({
               </>
             ) : (
               <>
-                选择一张照片，遇见一句契合的原诗，
+                上半幅留住镜头里的真实光影，
                 <br />
-                将生活的片刻，珍藏成一张艺术海报。
+                下半幅在纸上，画出这一刻。
               </>
             )}
           </p>
@@ -243,27 +243,23 @@ export function Home({
             )}
           </div>
         ) : (
-          <div
-            className="poster-demo"
-            onClick={() => sample("lake", "湖光山色")}
-          >
-            <button className="demo-card demo-back">
-              <img src="/samples/flowers.jpg" alt="花卉" />
-              <i>Le jardin</i>
+          <div className="poster-demo">
+            <button
+              className="demo-card demo-back"
+              onClick={() => sample("flowers", "花卉")}
+              aria-label="试用花卉海报"
+            >
+              <img src="/samples/flowers-poster.jpg" alt="花卉摄影与插画海报" />
             </button>
             <button
               className="demo-card demo-front"
-              aria-label="试用山居秋暝海报"
+              onClick={() => sample("lake", "湖光山色")}
+              aria-label="试用湖景海报"
             >
-              <img src="/samples/lake.jpg" alt="湖光山色" />
-              <div>
-                <strong>
-                  空山新雨后，
-                  <br />
-                  天气晚来秋。
-                </strong>
-                <small>王维 · 山居秋暝</small>
-              </div>
+              <img
+                src="/samples/lake-poster.jpg"
+                alt="湖畔摄影与水墨插画海报"
+              />
             </button>
           </div>
         )}
@@ -272,9 +268,9 @@ export function Home({
         <StyleStrip catalog={catalog} selection={selection} choose={select} />
       ) : (
         <section className="poster-info">
-          <h2>从一张照片，到一首诗</h2>
+          <h2>一半光影，一半笔墨</h2>
           <div>
-            {["原照取景", "多语种原诗", "版式微调", "高清导出"].map((v, i) => (
+            {["保留原照", "提炼插画", "题字或留白", "高清导出"].map((v, i) => (
               <span key={v}>
                 <em>0{i + 1}</em>
                 {v}

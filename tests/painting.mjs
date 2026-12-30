@@ -10,6 +10,7 @@ export async function verifyPainting(browser, base, dir) {
     page.getByRole("button", { name, exact: true }).click();
   const errors = [];
   let edits = 0;
+  let illustrations = 0;
   page.setDefaultTimeout(16000);
   page.on("pageerror", (e) => errors.push(e.message));
   await page.addInitScript(() => {
@@ -41,6 +42,57 @@ export async function verifyPainting(browser, base, dir) {
       path: "public/samples/street-impasto.png",
     });
   });
+  // A stand-in with a white surround exercises paper removal without a paid request.
+  await page.route("**/api/illustrate", async (route) => {
+    const bytes = route.request().postDataBuffer();
+    assert.ok(
+      bytes.includes(readFileSync("public/samples/street-impasto.png")),
+    );
+    assert.ok(!bytes.includes(Buffer.from("No. 17")));
+    illustrations++;
+    if (illustrations > 1)
+      return route.fulfill({
+        status: 502,
+        json: { detail: "云端未返回插画，已保留上一版。" },
+      });
+    const png = await page.evaluate(() => {
+      const c = document.createElement("canvas");
+      c.width = c.height = 180;
+      const g = c.getContext("2d");
+      g.fillStyle = "white";
+      g.fillRect(0, 0, 180, 180);
+      g.fillStyle = "teal";
+      g.beginPath();
+      g.arc(90, 90, 45, 0, Math.PI * 2);
+      g.fill();
+      return c.toDataURL().split(",")[1];
+    });
+    return route.fulfill({
+      contentType: "image/png",
+      body: Buffer.from(png, "base64"),
+    });
+  });
+  const posterPixels = async () => {
+    await page.locator(".poster-controls .primary:enabled").waitFor();
+    return page.locator(".poster-preview img").evaluate(async (img) => {
+      await img.decode();
+      const c = document.createElement("canvas");
+      c.width = 900;
+      c.height = 1200;
+      const g = c.getContext("2d");
+      g.drawImage(img, 0, 0);
+      const checksum = async (y) =>
+        Array.from(
+          new Uint8Array(
+            await crypto.subtle.digest(
+              "SHA-256",
+              g.getImageData(0, y, 900, 600).data,
+            ),
+          ),
+        );
+      return [await checksum(0), await checksum(600)];
+    });
+  };
   const shot = async (name) => {
     await page.evaluate(() => document.fonts.ready);
     assert.ok(
@@ -78,6 +130,9 @@ export async function verifyPainting(browser, base, dir) {
     await page.locator(".wait").waitFor({ state: "hidden" });
     assert.equal(edits, 0);
     await shot("oil-study");
+    await click("用这幅画做海报");
+    const local = await posterPixels();
+    await click("查看画作");
     const before = await viewer.getAttribute("src");
     await page.setViewportSize({ width: 390, height: 844 });
     await shot("oil-mobile");
@@ -104,6 +159,27 @@ export async function verifyPainting(browser, base, dir) {
       .getByText(/整幅重绘.*厚涂油画/)
       .waitFor();
     assert.equal(await oil.getAttribute("aria-pressed"), "true");
+    await click("用这幅画做海报");
+    const edited = await posterPixels();
+    assert.deepEqual(edited[0], local[0]);
+    assert.notDeepEqual(edited[1], local[1]);
+    assert.equal(illustrations, 0);
+    await page.getByLabel("海报题字").fill("No. 17");
+    const lettered = await posterPixels();
+    await click("用 OpenAI 重新画插画");
+    await page.getByText("恢复本地插画").waitFor();
+    const refined = await posterPixels();
+    assert.deepEqual(refined[0], local[0]);
+    assert.notDeepEqual(refined[1], lettered[1]);
+    await click("用 OpenAI 重新画插画");
+    await page
+      .locator(".error")
+      .getByText(/保留上一版/)
+      .waitFor();
+    assert.deepEqual(await posterPixels(), refined);
+    await click("恢复本地插画");
+    assert.deepEqual(await posterPixels(), lettered);
+    assert.equal(illustrations, 2);
     assert.equal(edits, 1);
     assert.deepEqual(errors, []);
     console.log(

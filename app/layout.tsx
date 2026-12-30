@@ -8,7 +8,7 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: "日常入画 · 照片艺术工作室",
   description:
-    "从一张生活照出发，寻找相似的馆藏名画，制作属于你的绘画与诗歌海报。",
+    "从一张生活照出发，寻找相似的馆藏名画，制作属于你的绘画与生活海报。",
 };
 export default function Layout({ children }: { children: React.ReactNode }) {
   return (

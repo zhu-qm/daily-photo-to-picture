@@ -471,6 +471,35 @@ class Studio(unittest.TestCase):
         )
         self.assertEqual(main.counts("deepseek"), {"vision": 1, "image": 1})
 
+    def test_poster_uses_only_the_completed_painting(self):
+        painting = (ROOT / "public/samples/street-impasto.png").read_bytes()
+        mock = (ROOT / "public/samples/flowers.jpg").read_bytes()
+        files = {"file": ("painting.png", painting, "image/png")}
+        response = httpx.Response(
+            200,
+            json={"data": [{"b64_json": base64.b64encode(mock).decode()}]},
+            request=httpx.Request("POST", "https://example.org"),
+        )
+        with patch("httpx.AsyncClient.post", return_value=response) as request:
+            for style in ["auto", "unlisted"]:
+                invalid = self.client.post(
+                    "/api/illustrate", files=files, data={"style": style}
+                )
+                self.assertEqual(invalid.status_code, 400)
+            request.assert_not_called()
+            r = self.client.post(
+                "/api/illustrate", files=files, data={"style": "impasto"}
+            )
+            self.assertEqual((r.status_code, r.content == mock), (200, True))
+            request.assert_awaited_once()
+            kwargs = request.call_args.kwargs
+            self.assertEqual(len(kwargs["files"]), 1)
+            self.assertEqual(kwargs["files"][0][1][1], jpeg(sanitized(painting), 1536))
+            self.assertIn("关键动作", kwargs["data"]["prompt"])
+            self.assertIn("刮刀", kwargs["data"]["prompt"])
+            self.assertEqual(kwargs["data"]["size"], "1024x1024")
+        self.assertEqual(main.counts("openai"), {"vision": 0, "image": 1})
+
     def test_deepseek_without_reference(self):
         with patch(
             "httpx.AsyncClient.post", return_value=chat_response(json.dumps(GUIDE))

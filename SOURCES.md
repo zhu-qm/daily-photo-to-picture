@@ -26,6 +26,8 @@
 
 [本地习作对照图](docs/styles.jpg) 使用项目自带的湖景示例和工作室逐项导出的本地画作。[城市暮色](public/samples/street-impasto.png) 采用 `street.jpg` 和[单独的创作指令](docs/impasto-prompt.txt)，由内置图像生成工具制作，保留用于比对测试。
 
+[生活海报预览](docs/posters.jpg)由工作室用上述湖景、猫、花卉三张样片在本地生成。首页的 `lake-poster.jpg` 和 `flowers-poster.jpg` 为对应的单张海报。
+
 水彩参考包含萨金特的[《多洛米蒂山谷》](https://www.metmuseum.org/art/collection/search/12150)与霍默的[《百慕大的花园与平房》](https://www.metmuseum.org/art/collection/search/11121)等。钢笔速写参考梵高的[《圣玛丽镇的街道》](https://www.metmuseum.org/art/collection/search/336318)、[《麦田》](https://www.metmuseum.org/art/collection/search/335537)和[《祖阿夫兵》](https://www.metmuseum.org/art/collection/search/335536)。原作使用过苇笔、羽毛笔或混合媒材，网站借用其线条节奏和明暗组织来画钢笔速写。
 
 ## 诗句与字体

@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from .catalog import ART
 from .matching import WORDS, jpeg, sanitized
-from .painting import art_direction, canvas_size, repaint_prompt
+from .painting import art_direction, canvas_size, illustration_prompt, repaint_prompt
 
 
 def settings():
@@ -171,11 +171,23 @@ async def paint_guide(cfg, photo, work, style):
 
 async def edit_openai(cfg, photo, work, style):
     images = paint_inputs(photo, work, 2048)
+    return await image_edit(
+        cfg, images, repaint_prompt(work, style), canvas_size(photo, cfg["image"])
+    )
+
+
+async def illustrate_openai(cfg, painting, style):
+    return await image_edit(
+        cfg, [jpeg(painting, 1536)], illustration_prompt(style), "1024x1024"
+    )
+
+
+async def image_edit(cfg, images, prompt, size):
     fields = {
         "model": cfg["image"],
-        "prompt": repaint_prompt(work, style),
+        "prompt": prompt,
         "quality": "high",
-        "size": canvas_size(photo, cfg["image"]),
+        "size": size,
         "n": "1",
     }
     files = [

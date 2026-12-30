@@ -229,10 +229,17 @@ ROWS = [
     ),
 ]
 POEMS = [
-    dict(
-        id=i, lang=l, author=a, title=t, verse=v, link=s, tags=k.split(), mood=m.split()
-    )
-    for i, l, a, t, v, s, k, m in ROWS
+    {
+        "id": key,
+        "lang": language,
+        "author": author,
+        "title": title,
+        "verse": verse,
+        "link": link,
+        "tags": tags.split(),
+        "mood": mood.split(),
+    }
+    for key, language, author, title, verse, link, tags, mood in ROWS
 ]
 
 

@@ -1,137 +1,166 @@
 import { type Frame, type Poem, canvas, makeBlob } from "./studio";
+import { noise } from "./vignette";
 
-function noise(seed: number) {
-  let s = seed;
-  return () => {
-    s = (Math.imul(1664525, s) + 1013904223) >>> 0;
-    return s / 4294967296;
-  };
+// Use only complete phrases found in the source record. An empty label is
+// preferable to truncating a verse or inventing an attribution.
+const excerpts: Record<string, string> = {
+  fog: "The fog",
+  eagle: "The Eagle",
+  joy: "Eternity",
+  cat: "Le Chat",
+  pond: "La Carpe",
+  butterfly: "papillon",
+  frog: "古池や",
+  rock: "閑さや",
+  plum: "梅が香に",
+  road: "茶の花や",
+};
+export function shortVerse(poem?: Poem) {
+  if (!poem) return "";
+  const line =
+    poem.lang === "zh"
+      ? poem.verse.split(/[，。？！\n]/)[0]
+      : excerpts[poem.id];
+  return line &&
+    [...line].length <= 10 &&
+    (poem.verse.includes(line) || line === poem.title)
+    ? line
+    : "";
 }
+
+export function linesOf(text: string) {
+  return text
+    .trim()
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+function paper(ctx: CanvasRenderingContext2D, w: number, h: number) {
+  const random = noise(521);
+  const sheet = ctx.createImageData(w, h);
+  const d = sheet.data;
+  for (let y = 0; y < h; y++) {
+    let fiber = 0;
+    for (let x = 0; x < w; x++) {
+      fiber = fiber * 0.76 + (random() - 0.5) * 2.9;
+      const grain = (random() + random() - 1) * 10 + fiber;
+      const i = 4 * (y * w + x);
+      d[i] = 249 + grain;
+      d[i + 1] = 246 + grain;
+      d[i + 2] = 237 + grain;
+      d[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(sheet, 0, h);
+  ctx.lineWidth = (0.48 * w) / 900;
+  for (let i = 0; i < 2300; i++) {
+    const x = random() * w,
+      y = h + random() * h;
+    ctx.strokeStyle = i % 3 ? "rgba(119,83,37,.07)" : "rgba(255,255,255,.45)";
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(
+      x + ((random() - 0.5) * w) / 100,
+      y + ((random() - 0.5) * h) / 145,
+    );
+    ctx.stroke();
+  }
+}
+
+async function typeset(
+  g: CanvasRenderingContext2D,
+  lines: string[],
+  bottom: number,
+) {
+  if (!lines.length) return;
+  const family =
+    '"Cormorant Garamond Variable","Noto Serif SC Variable","Noto Serif JP Variable",serif';
+  const type = lines.map((line, i) => {
+    const latin = /^[\u0000-\u024F\u2000-\u206F]+$/.test(line);
+    const size = (latin ? 29 : 22) * (i ? 0.82 : 1);
+    return { size, tracking: latin ? 2 : 4 };
+  });
+  await Promise.all(
+    lines.map((line, i) =>
+      document.fonts.load("500 " + type[i].size + "px " + family, line),
+    ),
+  );
+  g.textBaseline = "middle";
+  g.textAlign = "center";
+  const y = Math.min(1120, Math.max(bottom + 45, 1072));
+  lines.forEach((line, i) => {
+    const { size, tracking } = type[i];
+    g.font = "500 " + size + "px " + family;
+    g.letterSpacing = tracking + "px";
+    g.fillStyle = i ? "#807667" : "#5a5449";
+    g.fillText(line, 450 + tracking / 2, y + i * 36, 660);
+  });
+}
+
 export async function poster(
   photo: Blob,
-  poem: Poem | undefined,
+  illustration: Blob,
   frame: Frame,
+  lines: string[],
   side: number,
 ) {
-  const img = await createImageBitmap(photo);
+  if (lines.length > 2 || lines.some((s) => Array.from(s).length > 32))
+    throw Error("题字请写在两行内，每行最多 32 个字符。");
+  const c = canvas(side * 0.75, side),
+    w = c.width,
+    h = side / 2;
+  const g = c.getContext("2d")!;
+  g.imageSmoothingQuality = "high";
+  const original = await createImageBitmap(photo);
   try {
-    const c = canvas(side * 0.75, side),
-      g = c.getContext("2d")!;
-    g.scale(side / 1200, side / 1200);
-    const vertical = poem && ["zh", "ja"].includes(poem.lang);
-    const family =
-      poem?.lang === "ja"
-        ? "Noto Serif JP Variable"
-        : vertical
-          ? "Noto Serif SC Variable"
-          : "Cormorant Garamond Variable";
-    const lines = poem?.verse.split("\n") || [];
-    const by = poem
-      ? poem.author +
-        (poem.lang === "ja"
-          ? ""
-          : vertical
-            ? "  ·  " + poem.title
-            : "   /   " + poem.title)
-      : "";
-    await Promise.all([
-      document.fonts.load('600 45px "' + family + '"', lines.join("") + by),
-      document.fonts.load('500 21px "' + family + '"', by),
-    ]);
-    const circle = frame.layout === "circle",
-      arch = frame.layout === "arch";
-    const paper =
-      poem?.lang === "ja"
-        ? "#edeae1"
-        : poem?.lang === "fr"
-          ? "#f6eee4"
-          : poem?.lang === "en"
-            ? "#eff0e9"
-            : "#f6f1e5";
-    g.fillStyle = paper;
-    g.fillRect(0, 0, 900, 1200);
-    const rand = noise(521);
-    g.fillStyle = "#6d5325";
-    g.globalAlpha = 0.075;
-    for (let i = 0; i < 31000; i++)
-      g.fillRect(rand() * 900, rand() * 1200, rand() * 1.5, 0.75);
-    g.globalAlpha = 1;
-    const w = circle ? 700 : arch ? 710 : 816,
-      h = circle ? 700 : poem ? 765 : 1090,
-      x = (900 - w) / 2,
-      y = poem ? 70 : (1200 - h) / 2;
+    // The two print regions meet on an integer pixel boundary at every size.
     g.save();
     g.beginPath();
-    if (circle) g.arc(450, y + h / 2, w / 2, 0, Math.PI * 2);
-    else if (arch) {
-      g.moveTo(x, y + h);
-      g.lineTo(x, y + w / 2);
-      g.arc(450, y + w / 2, w / 2, Math.PI, Math.PI * 2);
-      g.lineTo(x + w, y + h);
-      g.closePath();
-    } else g.rect(x, y, w, h);
+    g.rect(0, 0, w, h);
     g.clip();
-    const k = Math.max(w / img.width, h / img.height) * frame.zoom;
-    const iw = img.width * k,
-      ih = img.height * k;
-    g.filter = vertical ? "saturate(82%) contrast(97%)" : "saturate(96%)";
-    g.drawImage(img, x + (w - iw) * frame.x, y + (h - ih) * frame.y, iw, ih);
+    g.fillStyle = "#ede9df";
+    g.fillRect(0, 0, w, h);
+    const fill = frame.fit === "cover";
+    const k = (fill ? Math.max : Math.min)(
+      w / original.width,
+      h / original.height,
+    );
+    const iw = original.width * k,
+      ih = original.height * k;
+    g.filter = "contrast(101%) saturate(97%) brightness(101%)";
+    g.drawImage(
+      original,
+      (w - iw) * (fill ? frame.x : 0.5),
+      (h - ih) * (fill ? frame.y : 0.5),
+      iw,
+      ih,
+    );
     g.restore();
-    if (poem) {
-      g.textAlign = "center";
-      g.textBaseline = "middle";
-      g.fillStyle = poem.lang === "fr" ? "#5a362a" : "#253a36";
-      const center = (1200 + y + h) / 2 - 10;
-      if (vertical && circle) {
-        const step = Math.min(
-          36,
-          285 / Math.max(...lines.map((l) => [...l].length)),
-        );
-        const start = 450 + lines.length * 34;
-        lines.forEach((line, i) => {
-          g.font = "600 " + step * 0.91 + 'px "' + family + '"';
-          Array.from(line).forEach((char, j) => {
-            const p = "。，、".includes(char);
-            g.fillText(
-              char,
-              start - i * 65 + (p ? step * 0.55 : 0),
-              center -
-                (line.length - 1) * step * 0.5 +
-                step * j -
-                (p ? step * 0.55 : 0),
-            );
-          });
-        });
-        const ax = start - lines.length * 65 - 8;
-        g.font = '500 20px "' + family + '"';
-        const chars = Array.from(by.replace(/ /g, ""));
-        chars.forEach((ch, j) =>
-          g.fillText(ch, ax, center - (chars.length - 1) * 12 + j * 24),
-        );
-        g.strokeStyle = "#a64a33";
-        g.lineWidth = 2;
-        g.strokeRect(ax - 10, center + (chars.length - 1) * 12 + 23, 20, 22);
-        g.fillStyle = "#a64a33";
-        g.font = '500 14px "Noto Serif SC Variable"';
-        g.fillText("诗", ax, center + (chars.length - 1) * 12 + 34);
-      } else {
-        const size = vertical ? 42 : 48;
-        g.font = "600 " + size + 'px "' + family + '"';
-        lines.forEach((line, i) =>
-          g.fillText(
-            line,
-            450,
-            center - 42 + (i - (lines.length - 1) / 2) * 68,
-            775,
-          ),
-        );
-        g.fillRect(426, center + 58, 48, 1.3);
-        g.font = "500 " + (vertical ? 23 : 26) + 'px "' + family + '"';
-        g.fillText(by, 450, center + 106, 760);
-      }
-    }
-    return makeBlob(c);
   } finally {
-    img.close();
+    original.close();
   }
+
+  g.save();
+  g.beginPath();
+  g.rect(0, h, w, h);
+  g.clip();
+  paper(g, w, h);
+  g.scale(side / 1200, side / 1200);
+  const drawing = await createImageBitmap(illustration);
+  let bottom: number;
+  try {
+    const scale =
+      Math.min(444 / drawing.width, 302 / drawing.height) * frame.size;
+    const width = drawing.width * scale,
+      height = drawing.height * scale;
+    const center = 900;
+    bottom = center + height / 2;
+    g.drawImage(drawing, 450 - width / 2, center - height / 2, width, height);
+  } finally {
+    drawing.close();
+  }
+  await typeset(g, lines, bottom);
+  g.restore();
+  return makeBlob(c);
 }

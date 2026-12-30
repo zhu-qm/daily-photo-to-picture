@@ -14,7 +14,6 @@ import {
   ImagePlus,
   Images,
   LoaderCircle,
-  Move,
   Palette,
   RefreshCcw,
   RotateCcw,
@@ -54,7 +53,7 @@ import type {
   Catalog,
   Entry,
   Frame,
-  Layout,
+  Illustration,
   Match,
   Mode,
   PaintGuide,
@@ -64,7 +63,8 @@ import type {
   Result,
   Settings,
 } from "./studio";
-import { poster } from "./render";
+import { poster, linesOf, shortVerse } from "./render";
+import { illustrate, clearPaper } from "./vignette";
 import { study } from "./pigment";
 
 const themes = { ivory: "暖白画廊", pine: "松墨书房", pond: "印象派" };
@@ -97,11 +97,18 @@ export default function Studio() {
     [note, notify] = useState(""),
     [error, setError] = useState("");
   const [compare, setCompare] = useState(false);
-  const [preview, setPreview] = useState<Blob>(),
+  const [caption, setCaption] = useState("");
+  const [illustration, setIllustration] = useState<Illustration>();
+  const [preview, setPreview] = useState<{
+      blob: Blob;
+      illustration: Illustration;
+      frame: Frame;
+      label: string;
+    }>(),
     [saved, setSaved] = useState(false);
   const originalURL = useImage(photo?.file),
     paintURL = useImage(painting?.image),
-    posterURL = useImage(preview);
+    posterURL = useImage(preview?.blob);
   const picker = useRef<HTMLInputElement>(null);
   const position = useRef<{ x: number; y: number; frame: Frame } | undefined>(
     undefined,
@@ -124,16 +131,27 @@ export default function Studio() {
     return c?.[kind] > 0 ? "预计 " + c[kind] + " " + c.currency + "。" : "";
   }
   const currentPoem = poem?.id;
-  // Keep a manual layout choice across changes to the photo crop or quote.
-  function autoLayout(p?: Poem): Layout {
-    if (!p || p.lang === "en" || p.id === "city") return "paper";
-    if (p.lang === "fr" || p.id === "home" || p.id === "food") return "arch";
-    return "circle";
-  }
-  function placePoem(p?: Poem) {
-    setPoem(p);
-    setFrame((old) => (old.manual ? old : { ...old, layout: autoLayout(p) }));
-  }
+  const artStyle =
+    painting?.style === "impasto" ? "impasto" : painting?.match.style || "";
+  const styleName =
+    catalog?.styles.find((s) => s.id === artStyle)?.name ||
+    painting?.work?.movement;
+  const autoLabel =
+    language === "none" ||
+    (language === "auto" &&
+      (["abstract", "bauhaus"].includes(artStyle) || result?.broadened))
+      ? ""
+      : shortVerse(poem);
+  const label = caption.trim() || autoLabel;
+  const lines = linesOf(label);
+  const captionError =
+    lines.length > 2 || lines.some((line) => [...line].length > 32);
+  const printable =
+    preview &&
+    preview.illustration === illustration &&
+    frame === preview.frame &&
+    label === preview.label &&
+    !captionError;
   function fail(e: unknown) {
     setError(e instanceof Error ? e.message : "操作没有完成，请重试。");
   }
@@ -233,27 +251,85 @@ export default function Studio() {
         setResult(r);
         if (previousSelection.current !== key) {
           previousSelection.current = key;
-          placePoem(catalog?.poems.find((p) => p.id === r.poems[0]));
+          const cat =
+            language === "auto" &&
+            (subject === "猫" || (!subject && analysis.tags.includes("猫")));
+          const first = cat && r.poems.includes("cat") ? "cat" : r.poems[0];
+          setPoem(catalog?.poems.find((p) => p.id === first));
         }
       })
       .catch(fail);
   }, [key, style, analysis]);
+  // Opening the poster directly needs one actual painting too. No cloud request
+  // is made here, even when a paid provider was selected for manual painting.
   useEffect(() => {
-    if (!photo || paintMode) return;
-    let current = true;
+    if (paintMode || painting || !photo || !analysis || !result) return;
+    let active = true;
+    const m = result.match;
+    study(photo.file, m, undefined, subject ? [subject] : analysis.tags)
+      .then((image) => {
+        if (active)
+          setPainting({
+            image,
+            match: m,
+            work: workById(m.id),
+            model: "本地画笔习作",
+            style,
+          });
+      })
+      .catch((e) => {
+        if (active) fail(e);
+      });
+    return () => {
+      active = false;
+    };
+  }, [paintMode, painting, photo?.file, analysis, result, subject, style]);
+  useEffect(() => {
+    if (paintMode || !photo || !painting || illustration) return;
+    let active = true;
+    illustrate(
+      painting.image,
+      artStyle,
+      subject ? [subject] : analysis?.tags || [],
+      analysis?.focus || [0.5, 0.5],
+    )
+      .then((image) => {
+        if (active) setIllustration({ image });
+      })
+      .catch((e) => {
+        if (active) fail(e);
+      });
+    return () => {
+      active = false;
+    };
+  }, [
+    paintMode,
+    photo?.file,
+    painting,
+    illustration,
+    analysis,
+    artStyle,
+    subject,
+  ]);
+
+  useEffect(() => {
+    if (paintMode || !photo || !illustration || captionError) return;
+    let active = true;
     setSaved(false);
     const t = setTimeout(() => {
-      poster(photo.file, poem, frame, 1080)
-        .then((b) => {
-          if (current) setPreview(b);
+      poster(photo.file, illustration.image, frame, linesOf(label), 1200)
+        .then((blob) => {
+          if (active) setPreview({ blob, illustration, frame, label });
         })
-        .catch(fail);
-    }, 55);
+        .catch((e) => {
+          if (active) fail(e);
+        });
+    }, 80);
     return () => {
-      current = false;
+      active = false;
       clearTimeout(t);
     };
-  }, [photo?.id, poem, frame, mode]);
+  }, [photo?.file, illustration, label, captionError, frame, paintMode]);
   function chooseMode(m: Mode) {
     setGallery(false);
     setMode(m);
@@ -264,6 +340,8 @@ export default function Studio() {
     setGallery(false);
     setPhoto(undefined);
     setPainting(undefined);
+    setIllustration(undefined);
+    setCaption("");
     setPreview(undefined);
     setAnalysis(undefined);
     setError("");
@@ -282,6 +360,8 @@ export default function Studio() {
       setAnalysis(a);
       setSubject(hint);
       setPainting(undefined);
+      setIllustration(undefined);
+      setCaption("");
       setPreview(undefined);
       setPoem(undefined);
       setLanguage("auto");
@@ -323,17 +403,21 @@ export default function Studio() {
       setPhoto({ id: e.source, file, draft: uid() });
       setPainting(e.paint);
       setAnalysis(e.analysis);
+      setResult(undefined);
       setMode(e.mode);
       setStyle(e.style);
       setLanguage(e.language);
       setSubject(e.subject);
-      setFrame(e.frame);
+      setFrame(e.frame?.fit ? e.frame : defaultFrame);
+      setCaption(e.caption ?? "");
+      setIllustration(e.illustration);
+      setSaved(false);
       setPoem(e.poem);
       setPreview(undefined);
       setCompare(false);
       setGallery(false);
       previousSelection.current =
-        e.mode === "poster" && !!e.poem
+        e.mode === "poster" && (!!e.poem || !!e.illustration)
           ? [e.source, e.language, e.subject, e.analysis?.model].join("/")
           : "";
     });
@@ -353,8 +437,10 @@ export default function Studio() {
           style,
           frame,
           language,
-          poem: paintMode ? undefined : poem,
-          paint: art,
+          poem: paintMode || !autoLabel ? undefined : poem,
+          caption: paintMode ? undefined : caption,
+          illustration: paintMode ? undefined : illustration,
+          paint: paintMode ? art : painting,
           time: Date.now(),
         },
         photo.file,
@@ -371,7 +457,7 @@ export default function Studio() {
     if (!visionPending) return analysis;
     const a = await read(photo.file, vision);
     setAnalysis(a);
-    if (!subject) setFrame((f) => ({ ...f, x: a.focus[0], y: a.focus[1] }));
+    if (!subject && !illustration?.cloud) setIllustration(undefined);
     return a;
   }
   function materials(file: Blob, m: Match) {
@@ -437,6 +523,8 @@ export default function Studio() {
           guide,
           style,
         };
+        setIllustration(undefined);
+        setPreview(undefined);
         setPainting(art);
         setCompare(false);
         await save(blob, art, a);
@@ -446,24 +534,45 @@ export default function Studio() {
     });
   }
   function exportPoster(size: number) {
-    if (!photo) return;
+    if (!photo || !illustration || !printable) return;
     run("正在导出海报", async () => {
-      const b = await poster(photo.file, poem, frame, size);
-      download(b, poem?.title || "生活海报");
+      const b = await poster(
+        photo.file,
+        illustration.image,
+        frame,
+        lines,
+        size,
+      );
+      download(b, "生活海报");
       notify("已导出 " + size + " 像素海报");
+    });
+  }
+  function refine() {
+    if (!painting) return;
+    run("正在从转绘作品重新提炼主体", async () => {
+      const body = new FormData();
+      body.append("file", painting.image, "painting");
+      body.append("style", artStyle);
+      try {
+        const response = await api("illustrate", body);
+        const image = await clearPaper(await response.blob());
+        setIllustration({ image, cloud: true });
+      } finally {
+        reload().catch(fail);
+      }
     });
   }
   function changePoem() {
     if (!result || !catalog) return;
     const i = result.poems.indexOf(currentPoem || "");
-    placePoem(
+    setPoem(
       catalog.poems.find(
         (p) => p.id === result.poems[(i + 1) % result.poems.length],
       ),
     );
   }
   function shift(e: React.PointerEvent<HTMLDivElement>) {
-    if (!position.current) return;
+    if (!position.current || frame.fit !== "cover") return;
     const start = position.current;
     const box = e.currentTarget.getBoundingClientRect();
     const ratio = (n: number) => Math.max(0, Math.min(1, n));
@@ -620,7 +729,7 @@ export default function Studio() {
               更换照片
             </button>
           </div>
-          <div className="desk">
+          <div className={paintMode ? "desk" : "desk poster-desk"}>
             <div className="stage">
               <div className="artboard">
                 {paintMode ? (
@@ -632,15 +741,31 @@ export default function Studio() {
                   />
                 ) : (
                   <div
-                    className="poster-preview"
+                    className={"poster-preview fit-" + frame.fit}
                     onPointerDown={(e) => {
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      if (
+                        frame.fit !== "cover" ||
+                        e.clientY > rect.top + rect.height / 2
+                      )
+                        return;
                       position.current = { x: e.clientX, y: e.clientY, frame };
                       e.currentTarget.setPointerCapture(e.pointerId);
                     }}
                     onPointerMove={shift}
                     onLostPointerCapture={() => (position.current = undefined)}
                   >
-                    {!!posterURL && (
+                    {!preview && !error && (
+                      <span className="poster-progress" role="status">
+                        <LoaderCircle className="spin" size={17} />
+                        {!painting
+                          ? "正在从原照绘制习作"
+                          : !illustration
+                            ? "正在提炼主体轮廓"
+                            : "正在排版"}
+                      </span>
+                    )}
+                    {!!posterURL && preview && (
                       <img
                         draggable="false"
                         src={posterURL}
@@ -671,13 +796,15 @@ export default function Studio() {
                 ) : (
                   <>
                     <span>
-                      <Move size={15} />
-                      拖动照片调整取景
+                      {frame.fit === "cover"
+                        ? "拖动上半幅调整取景"
+                        : "3 ∶ 4 竖版 · 上下等高"}
                     </span>
                     <button
-                      disabled={!preview || saved}
+                      disabled={!printable || saved}
                       onClick={() =>
-                        preview && run("正在保存海报", () => save(preview))
+                        printable &&
+                        run("正在保存海报", () => save(preview.blob))
                       }
                     >
                       <Save size={16} />
@@ -689,17 +816,7 @@ export default function Studio() {
               {paintMode && painting && (
                 <div className="used">
                   <span>
-                    {painting.model} ·{" "}
-                    {catalog.styles.find(
-                      (s) =>
-                        s.id ===
-                        (painting.style === "auto"
-                          ? painting.match.style
-                          : painting.style),
-                    )?.name ||
-                      detail?.movement ||
-                      "艺术转绘"}{" "}
-                    ·{" "}
+                    {painting.model} · {styleName || "艺术转绘"} ·{" "}
                     {detail
                       ? detail.author + "《" + detail.title + "》"
                       : "仅按流派转绘"}
@@ -717,14 +834,20 @@ export default function Studio() {
               )}
             </div>
 
-            <section className="controls">
+            <section
+              className={paintMode ? "controls" : "controls poster-controls"}
+            >
               <div className="title-row">
                 <h2>{modes[mode]}</h2>
                 <button
                   className="small-link"
                   onClick={() => chooseMode(other)}
                 >
-                  {paintMode ? "用原照做海报" : "用原照转绘"}
+                  {paintMode
+                    ? painting
+                      ? "用这幅画做海报"
+                      : "制作生活海报"
+                    : "返回转绘选画风"}
                   <ArrowRight size={15} />
                 </button>
               </div>
@@ -732,7 +855,10 @@ export default function Studio() {
                 照片题材
                 <select
                   value={subject}
-                  onChange={(e) => setSubject(e.target.value)}
+                  onChange={(e) => {
+                    setSubject(e.target.value);
+                    if (!illustration?.cloud) setIllustration(undefined);
+                  }}
                 >
                   <option value="">
                     {analysis?.provider === "local"
@@ -831,105 +957,152 @@ export default function Studio() {
                 </>
               ) : (
                 <>
-                  <label>
-                    诗歌语言
-                    <select
-                      value={language}
-                      onChange={(e) => setLanguage(e.target.value)}
-                    >
-                      {Object.entries(languages).map(([k, n]) => (
-                        <option value={k} key={k}>
-                          {n}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  {poem ? (
-                    <div className="verse">
-                      <strong>{poem.title}</strong>
-                      <p>{poem.verse}</p>
+                  <div className="poster-source">
+                    {paintURL && (
+                      <img src={paintURL} alt="插画使用的转绘作品" />
+                    )}
+                    <div>
+                      <strong>{styleName || "正在匹配画风"}</strong>
                       <small>
-                        {poem.author}
-                        {result?.broadened ? " · 按意境匹配" : ""}
+                        {illustration?.cloud
+                          ? "从转绘作品提炼 · OpenAI"
+                          : painting
+                            ? "从转绘作品提炼 · 本地插画"
+                            : "先在本地完成转绘"}
                       </small>
-                      <div className="title-row">
-                        {(result?.poems.length || 0) > 1 ? (
-                          <button onClick={changePoem}>
-                            <RefreshCcw size={14} />
-                            换一首
-                          </button>
-                        ) : (
-                          <small>当前只有一首匹配</small>
-                        )}
-                        <button onClick={() => setPoemInfo(true)}>
-                          查看出处
-                          <ArrowRight size={14} />
-                        </button>
-                      </div>
                     </div>
-                  ) : language !== "none" && result ? (
-                    <p>暂无契合的原诗，已预览无诗版。可切换语种或调整题材。</p>
-                  ) : null}
+                    {painting && (
+                      <button
+                        className="small-link"
+                        onClick={() => chooseMode("paint")}
+                      >
+                        查看画作 <ArrowRight size={14} />
+                      </button>
+                    )}
+                  </div>
                   <div className="options">
                     <label>
-                      海报版式
+                      上半幅
                       <select
-                        value={frame.manual ? frame.layout : "auto"}
+                        aria-label="原照取景"
+                        value={frame.fit}
                         onChange={(e) =>
                           setFrame({
                             ...frame,
-                            layout:
-                              e.target.value === "auto"
-                                ? autoLayout(poem)
-                                : (e.target.value as Layout),
-                            manual: e.target.value !== "auto",
+                            fit: e.target.value as Frame["fit"],
+                            x: 0.5,
+                            y: 0.5,
                           })
                         }
                       >
-                        <option value="auto">
-                          自动 ·{" "}
-                          {
-                            { circle: "圆窗", arch: "拱门", paper: "画册" }[
-                              autoLayout(poem)
-                            ]
-                          }
-                        </option>
-                        <option value="circle">
-                          圆窗
-                          {poem && ["zh", "ja"].includes(poem.lang)
-                            ? "竖题"
-                            : "留白"}
-                        </option>
-                        <option value="arch">拱门光影</option>
-                        <option value="paper">画册横题</option>
+                        <option value="contain">保留完整原照</option>
+                        <option value="cover">铺满并调整取景</option>
                       </select>
                     </label>
                     <label>
-                      取景缩放
+                      插画大小
                       <input
                         type="range"
-                        aria-label="取景缩放"
-                        min="1"
-                        max="3"
+                        min=".7"
+                        max="1.2"
                         step=".05"
-                        value={frame.zoom}
+                        value={frame.size}
+                        aria-label="插画大小"
                         onChange={(e) =>
-                          setFrame({ ...frame, zoom: +e.target.value })
+                          setFrame({ ...frame, size: +e.target.value })
                         }
                       />
                       <button
-                        aria-label="重置取景"
-                        onClick={() =>
-                          setFrame({
-                            ...defaultFrame,
-                            layout: frame.layout,
-                            manual: frame.manual,
-                          })
-                        }
+                        title="重置插画大小"
+                        aria-label="重置插画大小"
+                        onClick={() => setFrame({ ...frame, size: 1 })}
                       >
                         <RotateCcw size={15} />
                       </button>
                     </label>
+                  </div>
+                  {settings.openai.ready && painting && (
+                    <div className="refine">
+                      <button className="small-link" onClick={refine}>
+                        <Sparkles size={15} />用 OpenAI 重新画插画
+                      </button>
+                      {illustration?.cloud && (
+                        <button
+                          className="small-link"
+                          onClick={() => setIllustration(undefined)}
+                        >
+                          恢复本地插画
+                        </button>
+                      )}
+                      <small>
+                        仅发送转绘作品，计费 1 次。{quote("openai", "image")}
+                      </small>
+                    </div>
+                  )}
+                  <div className="lettering">
+                    <div className="title-row">
+                      <label htmlFor="caption">海报题字</label>
+                      {caption.trim() ? (
+                        <button
+                          className="small-link"
+                          onClick={() => setCaption("")}
+                        >
+                          清空题字
+                        </button>
+                      ) : (
+                        <select
+                          aria-label="自动题字"
+                          value={language}
+                          onChange={(e) => setLanguage(e.target.value)}
+                        >
+                          {Object.entries(languages).map(([k, n]) => (
+                            <option value={k} key={k}>
+                              {n}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+                    <textarea
+                      id="caption"
+                      rows={2}
+                      value={caption}
+                      aria-invalid={captionError}
+                      placeholder={autoLabel || "写一两行短句，或保留空白"}
+                      onChange={(e) => setCaption(e.target.value)}
+                    />
+                    {captionError ? (
+                      <small role="alert">
+                        请精简至两行以内，每行最多 32 个字符。
+                      </small>
+                    ) : caption.trim() ? (
+                      <small>已用你的题字，可换行一次。</small>
+                    ) : poem && autoLabel ? (
+                      <div className="verse attribution">
+                        <button
+                          onClick={() => setPoemInfo(true)}
+                          title="查看出处"
+                          aria-label="查看出处"
+                        >
+                          <span>
+                            {poem.author} · <span>{poem.title}</span>
+                          </span>
+                          <ExternalLink size={13} />
+                        </button>
+                        {(result?.poems.length || 0) > 1 && (
+                          <button onClick={changePoem}>
+                            <RefreshCcw size={13} />
+                            换一句
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <small>
+                        {language === "none"
+                          ? "当前无字，输入内容即可题字。"
+                          : "这幅插画暂留空白，也可以自己题字。"}
+                      </small>
+                    )}
                   </div>
                   {visionPending && (
                     <button
@@ -949,7 +1122,7 @@ export default function Studio() {
                   )}
                   <button
                     className="primary full"
-                    disabled={!preview}
+                    disabled={!printable}
                     onClick={() => exportPoster(3000)}
                   >
                     <Download size={18} />
@@ -957,7 +1130,10 @@ export default function Studio() {
                   </button>
                   <p className="usage">
                     PNG · 2250 × 3000 px{" "}
-                    <button onClick={() => exportPoster(1600)}>
+                    <button
+                      disabled={!printable}
+                      onClick={() => exportPoster(1600)}
+                    >
                       下载小尺寸
                     </button>
                   </p>

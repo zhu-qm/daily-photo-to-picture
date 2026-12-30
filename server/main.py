@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 from . import providers
 from .catalog import ROOT, STYLES, catalog_db, compatible
 from .matching import SUBJECTS, WORDS, local_tags, match, sanitized, visual
-from .painting import looks_like_photo_copy, repaint_prompt
+from .painting import MEDIA, looks_like_photo_copy, repaint_prompt
 from .poems import POEMS, select_poems
 
 load_dotenv(ROOT / ".env", encoding="utf-8-sig")
@@ -254,6 +254,21 @@ async def paint(
         guide = await providers.paint_guide(cfg, im, work, style)
         return {"guide": guide, "model": cfg["image"]}
     output = await providers.edit_openai(cfg, im, work, style)
+    return checked_image(im, output)
+
+
+@app.post("/api/illustrate")
+async def illustrate(file: Annotated[bytes, File()], style: Annotated[str, Form()]):
+    if style not in MEDIA:
+        raise HTTPException(400, "未知画风。")
+    cfg = providers.selected("openai")
+    painting = photo(file)
+    counts("openai", "image")
+    output = await providers.illustrate_openai(cfg, painting, style)
+    return checked_image(painting, output, "转绘作品")
+
+
+def checked_image(im, output, source="原照"):
     try:
         with Image.open(io.BytesIO(output)) as result:
             mime = Image.MIME[result.format]
@@ -261,7 +276,7 @@ async def paint(
         if looks_like_photo_copy(im, sanitized(output)):
             raise HTTPException(
                 502,
-                "返回图与原照的局部纹理几乎一致，可能只做了调色。已保留上一版，没有自动重试。本次请求可能已计费。",
+                f"返回图与{source}的局部纹理几乎一致，可能只做了调色。已保留上一版，没有自动重试。本次请求可能已计费。",
             )
     except (OSError, KeyError, ValueError, Image.DecompressionBombError, SyntaxError):
         raise HTTPException(502, "服务返回了损坏的图像，已保留上一版。")

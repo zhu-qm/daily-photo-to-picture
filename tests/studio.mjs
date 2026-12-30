@@ -28,7 +28,7 @@ await page.addInitScript(() => {
   for (const k of ["vision", "image"])
     localStorage.setItem("studio-" + k, "local");
 });
-await page.route("**/api/paint", (route) => {
+await page.route(/\/api\/(paint|illustrate)$/, (route) => {
   issues.push("Unexpected paid request");
   route.abort();
 });
@@ -69,6 +69,60 @@ async function ready() {
   await page.locator(".wait").waitFor({ state: "hidden" });
   await page.locator(".controls .primary:enabled").waitFor();
   assert.equal(await page.locator(".error").count(), 0);
+}
+// Read the actual exported pixels. On the 3:2 lake, the last row of the
+// upper half contains the shoreline; the very next row must be empty paper.
+async function checkPoster(png, w, h) {
+  const stats = await page.evaluate(
+    async (src) => {
+      const im = await createImageBitmap(await (await fetch(src)).blob());
+      const c = document.createElement("canvas"),
+        g = c.getContext("2d");
+      const w = (c.width = im.width),
+        h = (c.height = im.height);
+      g.drawImage(im, 0, 0);
+      const data = g.getImageData(0, 0, w, h).data;
+      let shore = 0,
+        paper = 0,
+        mark = 0,
+        minX = w,
+        maxX = 0,
+        minY = h,
+        maxY = 0;
+      for (let y = h / 2 - 1; y < h; y++)
+        for (let x = 0; x < w; x++) {
+          const i = 4 * (y * w + x);
+          if (data[i] + data[i + 1] + data[i + 2] < 624) {
+            if (y === h / 2 - 1) shore++;
+            else if (y < h * 0.56) paper++;
+            else if (y < h * 0.89) {
+              minX = Math.min(x, minX);
+              maxX = Math.max(x, maxX);
+              minY = Math.min(y, minY);
+              maxY = Math.max(y, maxY);
+              mark++;
+            }
+          }
+        }
+      return {
+        w,
+        h,
+        shore,
+        paper,
+        mark,
+        cx: (minX + maxX) / (2 * w),
+        cy: (minY + maxY) / (2 * h),
+        width: (maxX - minX) / w,
+      };
+    },
+    "data:image/png;base64," + png.toString("base64"),
+  );
+  assert.deepEqual([stats.w, stats.h], [w, h]);
+  assert.ok(stats.shore > w * 0.6 && stats.paper === 0);
+  assert.ok(stats.mark > w * h * 0.005 && stats.width < 0.6);
+  assert.ok(
+    Math.abs(stats.cx - 0.5) < 0.02 && Math.abs(stats.cy - 0.75) < 0.03,
+  );
 }
 try {
   await page.goto(base, { waitUntil: "networkidle" });
@@ -117,10 +171,13 @@ try {
       link,
     );
   }
-  const lang = page.locator(".controls select").nth(1);
+  const text = page.getByLabel("海报题字");
+  assert.equal(await text.getAttribute("placeholder"), "空山新雨后");
+  const lang = page.getByLabel("自动题字");
   for (const language of ["fr", "en", "ja", "zh"]) {
     await lang.selectOption(language);
     await page.waitForTimeout(350);
+    assert.ok([...(await text.getAttribute("placeholder"))].length <= 10);
     await click("查看出处");
     assert.match(
       await page.locator("dialog a").getAttribute("href"),
@@ -128,17 +185,37 @@ try {
     );
     await click("关闭");
   }
-  await click("换一首");
-  await page.locator(".controls select").last().selectOption("arch");
-  await page.getByLabel("取景缩放").fill("1.55");
+  await click("换一句");
+  await lang.selectOption("none");
+  await ready();
+  await page.getByText("当前无字，输入内容即可题字。").waitFor();
+  await text.fill("春天\n清晨\n山水");
+  assert.ok(await button("导出高清海报").isDisabled());
+  await text.fill("空山微雨\nNo. 07");
+  await page.getByLabel("原照取景").selectOption("cover");
+  assert.equal(
+    await page
+      .locator(".poster-preview")
+      .evaluate((el) => getComputedStyle(el).position),
+    "relative",
+  );
+  await page.getByRole("slider", { name: "插画大小" }).fill("0.85");
   const b = await page.locator(".poster-preview").boundingBox();
-  await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+  await page.mouse.move(b.x + b.width / 2, b.y + b.height / 4);
   await page.mouse.down();
-  await page.mouse.move(b.x + b.width / 2 - 50, b.y + b.height / 2 + 5, {
+  await page.mouse.move(b.x + b.width / 2 - 50, b.y + b.height / 4 + 5, {
     steps: 5,
   });
   await page.mouse.up();
   await page.waitForTimeout(430);
+  const snapshot = () =>
+    page.locator(".poster-preview img").evaluate(async (img) => {
+      const bytes = await (await fetch(img.src)).arrayBuffer();
+      return Array.from(
+        new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
+      );
+    });
+  const savedPoster = await snapshot();
   await click("保存到画廊");
   await click("我的画廊");
   await page.waitForSelector(".item");
@@ -147,12 +224,21 @@ try {
   await click("我的画廊");
   await page.locator(".thumb").first().click();
   await ready();
-  assert.equal(await page.getByLabel("取景缩放").inputValue(), "1.55");
+  assert.equal(
+    await page.getByRole("slider", { name: "插画大小" }).inputValue(),
+    "0.85",
+  );
+  assert.equal(await text.inputValue(), "空山微雨\nNo. 07");
+  assert.equal(await page.getByLabel("原照取景").inputValue(), "cover");
+  assert.deepEqual(await snapshot(), savedPoster);
+  const small = page.waitForEvent("download");
+  await click("下载小尺寸");
+  await checkPoster(readFileSync(await (await small).path()), 1200, 1600);
   const output = page.waitForEvent("download");
   await click("导出高清海报");
   const path = await (await output).path();
   const png = readFileSync(path);
-  assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [2250, 3000]);
+  await checkPoster(png, 2250, 3000);
   await click("我的画廊");
   await page.locator(".item .icon").first().click();
   await click("确认删除");
@@ -165,6 +251,11 @@ try {
   await shot("mobile");
   await click("生活海报");
   await shot("mobile-poem");
+  await click("试用花卉海报");
+  await ready();
+  await shot("mobile-poster");
+  await page.locator(".poster-source img").waitFor();
+  await click("返回首页");
   await click("艺术转绘");
   // An exported study must be painted on a fresh canvas. Input and sampling
   // canvases may read pixels, but must never be exported as the painting.

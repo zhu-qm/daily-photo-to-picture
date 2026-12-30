@@ -64,13 +64,11 @@ export type Match = {
   palette: number[][];
 };
 export type Result = { match: Match; poems: string[]; broadened: boolean };
-export type Layout = "circle" | "arch" | "paper";
 export type Frame = {
-  layout: Layout;
+  fit: "contain" | "cover";
   x: number;
   y: number;
-  zoom: number;
-  manual?: boolean;
+  size: number;
 };
 export type PaintGuide = {
   palette: [number, number, number][];
@@ -86,6 +84,7 @@ export type Painting = {
   style: string;
   guide?: PaintGuide;
 };
+export type Illustration = { image: Blob; cloud?: boolean };
 export type Entry = {
   id: string;
   source: string;
@@ -96,6 +95,8 @@ export type Entry = {
   analysis?: Analysis;
   language: string;
   frame: Frame;
+  caption?: string;
+  illustration?: Illustration;
   poem?: Poem;
   paint?: Painting;
   style: string;
@@ -108,18 +109,18 @@ export const samples = [
   ["flowers", "花卉"],
 ];
 export const languages = {
-  auto: "自动选诗",
+  auto: "自动选句",
   zh: "中文",
   en: "英语",
   fr: "法语",
   ja: "日语",
-  none: "无诗版",
+  none: "无字版",
 };
 export const defaultFrame: Frame = {
-  layout: "circle",
+  fit: "contain",
   x: 0.5,
   y: 0.5,
-  zoom: 1,
+  size: 1,
 };
 
 const db = () =>

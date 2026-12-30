@@ -290,7 +290,9 @@ function GalleryItem({
   const url = useImage(entry.thumb);
   const name =
     entry.mode === "poster"
-      ? entry.poem?.title || "无诗海报"
+      ? entry.caption?.trim().split("\n")[0] ||
+        entry.poem?.title ||
+        (entry.paint ? "无字海报" : "海报草稿")
       : entry.paint
         ? entry.paint.work?.title || "流派转绘"
         : "转绘草稿";

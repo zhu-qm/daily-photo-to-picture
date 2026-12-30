@@ -219,6 +219,16 @@ export default function Studio() {
   const pendingMatch = useRef<
     { key: string; request: Promise<Result> } | undefined
   >(undefined);
+  // In an unlabelled, very quiet photo, a few small contrasts can carry
+  // the entire subject. Keep them without guessing an identity or a tag
+  // for the museum, poetry or cloud matching requests.
+  function drawingTags(a?: Analysis) {
+    if (subject) return [subject];
+    if (!a) return [];
+    return a.provider === "local" && Number(a.features.texture) < 16
+      ? [...a.tags, "保留细节"]
+      : a.tags;
+  }
   function recommend(a: Analysis) {
     const query = {
       features: a.features,
@@ -266,7 +276,7 @@ export default function Studio() {
     if (paintMode || painting || !photo || !analysis || !result) return;
     let active = true;
     const m = result.match;
-    study(photo.file, m, undefined, subject ? [subject] : analysis.tags)
+    study(photo.file, m, undefined, drawingTags(analysis))
       .then((image) => {
         if (active)
           setPainting({
@@ -291,12 +301,12 @@ export default function Studio() {
     illustrate(
       painting.image,
       artStyle,
-      subject ? [subject] : analysis?.tags || [],
+      drawingTags(analysis),
       analysis?.focus || [0.5, 0.5],
       painting.aligned ? photo.file : undefined,
     )
       .then((image) => {
-        if (active) setIllustration({ image, version: 2 });
+        if (active) setIllustration({ image, version: 3 });
       })
       .catch((e) => {
         if (active) fail(e);
@@ -418,7 +428,7 @@ export default function Studio() {
         e.paint &&
         e.illustration &&
         !e.illustration.cloud &&
-        !e.illustration.version;
+        (e.illustration.version ?? 0) < 3;
       setIllustration(oldLocal ? undefined : e.illustration);
       setSaved(false);
       setPoem(e.poem);
@@ -431,8 +441,14 @@ export default function Studio() {
           : "";
     });
   }
-  async function save(blob: Blob, art?: Painting, a = analysis) {
+  async function save(
+    blob: Blob,
+    art?: Painting,
+    a = analysis,
+    requireArchive = false,
+  ) {
     if (!photo) return;
+    const asPainting = !!art;
     try {
       const thumb = await makeBlob(await scale(blob, 500), "image/jpeg", 0.88);
       await archive(
@@ -440,24 +456,30 @@ export default function Studio() {
           id: photo.draft,
           source: photo.id,
           thumb,
-          mode,
+          mode: asPainting ? "paint" : "poster",
           subject,
           analysis: a,
-          style,
+          style: art?.style ?? style,
           frame,
           language,
-          poem: paintMode || !autoLabel ? undefined : poem,
-          caption: paintMode ? undefined : caption,
-          illustration: paintMode ? undefined : illustration,
-          paint: paintMode ? art : painting,
+          poem: asPainting || !autoLabel ? undefined : poem,
+          caption: asPainting ? undefined : caption,
+          illustration: asPainting ? undefined : illustration,
+          paint: art ?? painting,
           time: Date.now(),
         },
         photo.file,
       );
       setPhoto({ ...photo, draft: uid() });
-      setSaved(true);
+      if (!asPainting) setSaved(true);
       notify("已保存到本地画廊");
     } catch {
+      if (requireArchive) {
+        download(blob, "整幅重绘");
+        throw Error(
+          "本地画廊保存失败，已尝试下载新画作。未发送第二次请求，当前海报已保留。",
+        );
+      }
       setError("浏览器空间不足或存储被禁用，未能保存。请直接下载作品。");
     }
   }
@@ -493,7 +515,7 @@ export default function Studio() {
         const r = a === analysis ? result : await recommend(a);
         const m = r.match,
           ref = workById(m.id);
-        const subjects = subject ? [subject] : a.tags;
+        const subjects = drawingTags(a);
         let blob: Blob;
         let guide: PaintGuide | undefined;
         let model = "本地画笔习作";
@@ -557,15 +579,56 @@ export default function Studio() {
       notify("已导出 " + size + " 像素海报");
     });
   }
+  async function drawIllustration(source: Blob) {
+    const body = new FormData();
+    body.append("file", source, "painting");
+    body.append("style", artStyle);
+    const response = await api("illustrate", body);
+    return clearPaper(await response.blob());
+  }
+  function drawPair() {
+    if (!photo || !painting?.aligned || !settings?.openai.ready) return;
+    run("1 / 2 · 正在从原照整幅重绘", async () => {
+      try {
+        const body = materials(photo.file, {
+          ...painting.match,
+          style: artStyle,
+        });
+        body.append("provider", "openai");
+        const response = await api("paint", body);
+        const image = await response.blob();
+        const art: Painting = {
+          ...painting,
+          image,
+          aligned: false,
+          guide: undefined,
+          model: settings.openai.image + " · 整幅重绘",
+        };
+        // Keep a paid first result independently. If the second request
+        // fails the poster is untouched and only the illustration needs retrying.
+        await save(image, art, analysis, true);
+        working("2 / 2 · 正在从新画作创作独立插画");
+        try {
+          const drawing = await drawIllustration(image);
+          setPainting(art);
+          setStyle(art.style);
+          setIllustration({ image: drawing, cloud: true });
+        } catch (e) {
+          const reason = e instanceof Error ? e.message : "插画生成失败。";
+          throw Error(
+            reason + " 当前海报已保留。可从画廊打开新画作，单独重画插画。",
+          );
+        }
+      } finally {
+        reload().catch(fail);
+      }
+    });
+  }
   function refine() {
     if (!painting) return;
     run("正在从转绘作品重新提炼主体", async () => {
-      const body = new FormData();
-      body.append("file", painting.image, "painting");
-      body.append("style", artStyle);
       try {
-        const response = await api("illustrate", body);
-        const image = await clearPaper(await response.blob());
+        const image = await drawIllustration(painting.image);
         setIllustration({ image, cloud: true });
       } finally {
         reload().catch(fail);
@@ -942,12 +1005,12 @@ export default function Studio() {
                       ? providerNames[vision] + " 将分析一次并更新匹配。"
                       : ""}
                     {image === "local"
-                      ? "浏览器按色块与轮廓绘制。整幅生成可选 OpenAI。"
+                      ? "本地习作用于预览色块和笔触，可能仍有滤镜感。需要画家式再创作，请选 OpenAI 整幅重绘。"
                       : providerNames[image] +
                         " 将接收照片" +
                         (best ? "与参考图" : "") +
                         (image === "deepseek"
-                          ? "，提供一次画法建议，由浏览器绘制。"
+                          ? "，提供一次参数建议。浏览器绘制预览，画家式再创作请选 OpenAI 整幅重绘。"
                           : "，由图像模型从头画一遍，计费一次。")}
                     {visionPending && quote(vision, "vision")}
                     {quote(image, "image")}
@@ -977,7 +1040,9 @@ export default function Studio() {
                         {illustration?.cloud
                           ? "从转绘作品提炼 · OpenAI"
                           : painting
-                            ? "从转绘作品提炼 · 本地插画"
+                            ? painting.aligned
+                              ? "本地习作 · 插画预览"
+                              : "整幅重绘 · 本地插画预览"
                             : "先在本地完成转绘"}
                       </small>
                     </div>
@@ -1031,6 +1096,25 @@ export default function Studio() {
                       </button>
                     </label>
                   </div>
+                  {painting && !settings.openai.ready && (
+                    <p className="usage">
+                      本地插画用于预览构图。配置 OpenAI
+                      后，可用图像模型从画作重新创作插画。
+                      <button onClick={() => setConfig(true)}>模型设置</button>
+                    </p>
+                  )}
+                  {settings.openai.ready && painting?.aligned && (
+                    <div className="refine">
+                      <button className="small-link" onClick={drawPair}>
+                        <Sparkles size={15} />用 OpenAI 重绘原照和插画 · 2 次
+                      </button>
+                      <small>
+                        先发送原照与可用的参考画，再发送新画作。分两次计费。
+                        {quote("openai", "image") &&
+                          "每次" + quote("openai", "image")}
+                      </small>
+                    </div>
+                  )}
                   {settings.openai.ready && painting && (
                     <div className="refine">
                       <button className="small-link" onClick={refine}>

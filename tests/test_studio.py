@@ -10,12 +10,19 @@ from zipfile import ZipFile
 
 import httpx
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import Image, ImageOps
 
 from server import main
-from server.catalog import NOTES, ROOT, STYLES
+from server.catalog import EXTRA, NOTES, ROOT, STYLES
 from server.matching import jpeg, sanitized
-from server.painting import canvas_size, looks_like_photo_copy
+from server.painting import (
+    COMPOSITION,
+    MEDIA,
+    canvas_size,
+    illustration_prompt,
+    looks_like_photo_copy,
+    repaint_prompt,
+)
 
 GUIDE = {
     "palette": [[8, 46, 36], [156, 172, 116], [248, 223, 190]],
@@ -292,6 +299,27 @@ class Studio(unittest.TestCase):
                 prompts.add(prompt)
         self.assertEqual(len(prompts), 11)
 
+    def test_composition_for_every_catalog_and_automatic_style(self):
+        styles = set(STYLES) | set(EXTRA)
+        self.assertEqual(styles, set(COMPOSITION))
+        self.assertEqual(styles, set(MEDIA))
+        for column in (0, 1):
+            self.assertEqual(
+                len({pair[column] for pair in COMPOSITION.values()}), len(styles)
+            )
+        for style in styles:
+            with self.subTest(style=style):
+                full, miniature = COMPOSITION[style]
+                brief = repaint_prompt(None, style)
+                drawing = illustration_prompt(style)
+                self.assertIn(full, brief)
+                self.assertIn("禁止保留摄影底层", brief)
+                self.assertIn(miniature, drawing)
+                self.assertNotIn(full, drawing)
+                self.assertIn("独立小构图", drawing)
+                self.assertIn("眼睛、瞳孔与高光", drawing)
+                self.assertIn("缩印全图", drawing)
+
     def test_rejects_photo_copies_without_retry(self):
         photo = sanitized(self.file["file"][1])
         self.assertTrue(looks_like_photo_copy(photo, photo.convert("L").convert("RGB")))
@@ -318,6 +346,27 @@ class Studio(unittest.TestCase):
         self.assertIn("调色", r.json()["detail"])
         call.assert_awaited_once()
         self.assertEqual(main.counts("openai")["image"], 1)
+
+    def test_rejects_reduced_palette_and_a_pasted_poster_without_retry(self):
+        painting = sanitized(self.file["file"][1])
+        self.assertTrue(
+            looks_like_photo_copy(painting, ImageOps.posterize(painting, 4))
+        )
+        copy = painting.copy()
+        copy.thumbnail((768, 768))
+        sheet = Image.new("RGB", (1024, 1024), "white")
+        sheet.paste(copy, ((1024 - copy.width) // 2, (1024 - copy.height) // 2))
+        png = BytesIO()
+        sheet.save(png, "PNG")
+        with patch(
+            "server.providers.illustrate_openai", return_value=png.getvalue()
+        ) as call:
+            r = self.client.post(
+                "/api/illustrate", files=self.file, data={"style": "watercolor"}
+            )
+        self.assertEqual(r.status_code, 502)
+        self.assertIn("缩印", r.json()["detail"])
+        call.assert_awaited_once()
 
     def test_export_matches_model_request_without_calling_a_model(self):
         data = {"work_id": 125234, "style": "impasto"}

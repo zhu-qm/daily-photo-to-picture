@@ -21,7 +21,12 @@ from pydantic import BaseModel, Field
 from . import providers
 from .catalog import ROOT, STYLES, catalog_db, compatible
 from .matching import SUBJECTS, WORDS, local_tags, match, sanitized, visual
-from .painting import MEDIA, looks_like_photo_copy, repaint_prompt
+from .painting import (
+    MEDIA,
+    looks_like_pasted_illustration,
+    looks_like_photo_copy,
+    repaint_prompt,
+)
 from .poems import POEMS, select_poems
 
 load_dotenv(ROOT / ".env", encoding="utf-8-sig")
@@ -265,18 +270,22 @@ async def illustrate(file: Annotated[bytes, File()], style: Annotated[str, Form(
     painting = photo(file)
     counts("openai", "image")
     output = await providers.illustrate_openai(cfg, painting, style)
-    return checked_image(painting, output, "转绘作品")
+    return checked_image(painting, output, illustration=True)
 
 
-def checked_image(im, output, source="原照"):
+def checked_image(im, output, *, illustration=False):
     try:
         with Image.open(io.BytesIO(output)) as result:
             mime = Image.MIME[result.format]
             result.verify()
-        if looks_like_photo_copy(im, sanitized(output)):
+        returned = sanitized(output)
+        if looks_like_photo_copy(im, returned) or (
+            illustration and looks_like_pasted_illustration(im, returned)
+        ):
+            source = "转绘作品" if illustration else "原照"
             raise HTTPException(
                 502,
-                f"返回图与{source}的局部纹理几乎一致，可能只做了调色。已保留上一版，没有自动重试。本次请求可能已计费。",
+                f"返回图与{source}的局部纹理高度一致，可能只做了调色或缩印。已保留上一版，没有自动重试。本次请求可能已计费。",
             )
     except (OSError, KeyError, ValueError, Image.DecompressionBombError, SyntaxError):
         raise HTTPException(502, "服务返回了损坏的图像，已保留上一版。")

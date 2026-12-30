@@ -141,6 +141,7 @@ export async function verifyDeepSeek(browser, base, dir) {
     });
     throw e;
   } finally {
+    await page.unrouteAll({ behavior: "wait" });
     await page.close();
   }
 }

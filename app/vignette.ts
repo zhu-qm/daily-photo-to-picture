@@ -1,4 +1,4 @@
-import { contours } from "./drawing";
+import { plates, patches } from "./drawing";
 import { canvas, makeBlob } from "./studio";
 
 export function noise(seed: number) {
@@ -90,45 +90,135 @@ function ground(field: Grid, scene: boolean) {
   return { keep, w, h };
 }
 
-// Turn brush colour into broad washes without averaging across sharply
-// defined edges. Small marks retain their positions within each wash.
-function washes({ d, w, h, lum }: Grid, radius: number) {
-  const out = new Float32Array(w * h * 3);
-  const offsets = [
-    -radius,
-    -Math.ceil(radius / 2),
-    0,
-    Math.ceil(radius / 2),
-    radius,
-  ];
-  const weights = [1, 3, 4, 3, 1];
+// Draw a fresh set of shapes at book-illustration scale. Sample colours solely
+// from the finished painting. Each ink has a light and a shadow colour, pooled
+// over the work so that small isolated flecks do not become separate objects.
+function miniature(
+  im: ImageBitmap,
+  w: number,
+  h: number,
+  style: string,
+  face: boolean,
+) {
+  const source = canvas(w, h),
+    photo = source.getContext("2d")!;
+  photo.fillStyle = "#fff";
+  photo.fillRect(0, 0, w, h);
+  photo.imageSmoothingQuality = "high";
+  photo.drawImage(im, 0, 0, w, h);
+  const graphic = /bauhaus|abstract|modern/.test(style);
+  const ink = style === "ink",
+    pen = style === "pen",
+    wash = style === "watercolor";
+  const field = patches(
+    source,
+    Math.max(w, h) / (face ? 414 : pen ? 270 : graphic ? 103 : 150),
+  );
+  const { lum, data, cols, rows } = field;
+  const levels = pen
+    ? [121, 176, 219]
+    : graphic
+      ? [52, 97, 136, 179, 212]
+      : ink
+        ? [54, 102, 157, 201]
+        : [38, 74, 108, 139, 170, 197, 226];
+  const palette = Array.from({ length: levels.length + 1 }, (_, i) => {
+    const mid = Math.round(((levels[i - 1] ?? 0) + (levels[i] ?? 255)) * 0.5);
+    return "rgb(" + [mid + 3, mid, mid - 5].join(",") + ")";
+  });
+  const plate = canvas(w, h),
+    g = plate.getContext("2d", { willReadFrequently: true })!;
+  g.fillStyle = palette[0];
+  g.fillRect(0, 0, w, h);
+  g.lineJoin = g.lineCap = "round";
+  const tol = face ? 0.59 : graphic ? 7.4 : pen ? 1.15 : 2.45;
+  plates(
+    field,
+    levels,
+    tol,
+    style === "bauhaus" && !face ? "grid" : graphic ? "cut" : "curve",
+    (path, i) => {
+      g.fillStyle = palette[i + 1];
+      g.fill(path, "evenodd");
+      if ((!graphic && i % 2 === 0) || pen) {
+        g.save();
+        g.strokeStyle = palette[0];
+        g.globalAlpha = pen
+          ? 0.82
+          : style === "ukiyo" || ink
+            ? 0.49
+            : wash
+              ? 0.11
+              : 0.24;
+        g.lineWidth = face ? 1.3 : pen ? 1.6 : 2.2;
+        g.stroke(path);
+        g.restore();
+      }
+    },
+  );
+  // A colour note belongs to a particular plane. Keep neighbouring colours
+  // separate even when fur, wood and sky have the same value. Paint short
+  // strokes at the scale of the drawing instead of enlarging photo edges.
+  const random = noise(2741);
+  const planes = g.getImageData(0, 0, w, h);
+  const vivid =
+    style === "impression" || style === "post" || style === "impasto";
   for (let y = 0; y < h; y++)
     for (let x = 0; x < w; x++) {
-      const p = y * w + x;
-      let r = 0,
-        g = 0,
-        b = 0,
-        mass = 0;
-      for (let j = 0; j < 5; j++) {
-        const yy = y + offsets[j];
-        if (yy < 0 || yy >= h) continue;
-        for (let i = 0; i < 5; i++) {
-          const xx = x + offsets[i];
-          if (xx < 0 || xx >= w) continue;
-          const q = yy * w + xx,
-            t = (lum[q] - lum[p]) / 34;
-          const weight = (weights[i] * weights[j]) / (1 + t * t * t * t);
-          r += weight * d[q * 4];
-          g += weight * d[q * 4 + 1];
-          b += weight * d[q * 4 + 2];
-          mass += weight;
-        }
+      const p = field.at(x, y);
+      const i = (y * w + x) * 4;
+      const flat = planes.data[i + 1];
+      const l = lum[p];
+      const tone = face ? 0.66 : pen ? 0.45 : graphic ? 0.27 : 0.23;
+      const v = flat * (1 - tone) + l * tone;
+      const lift = pen
+        ? 0
+        : graphic
+          ? 4
+          : style === "baroque"
+            ? face
+              ? 12
+              : 34
+            : 17;
+      const light = v + lift * Math.sin((v * Math.PI) / 255);
+      for (let k = 0; k < 3; k++) {
+        const hue = (data[4 * p + k] - l) * (graphic ? 1 : 1.16);
+        planes.data[i + k] =
+          light + (pen ? 0 : Math.round(hue / 8) * 8) + (1 - k) * 4;
       }
-      out[3 * p] = r / mass;
-      out[3 * p + 1] = g / mass;
-      out[3 * p + 2] = b / mass;
     }
-  return out;
+  g.putImageData(planes, 0, 0);
+  if (!graphic && !pen) {
+    g.lineCap = style === "impasto" ? "square" : "round";
+    const step = face ? 2 : 3;
+    for (let y = step; y < rows - step; y += step)
+      for (let x = step; x < cols - step; x += step) {
+        const p = y * cols + x;
+        const ax = lum[p + step] - lum[p - step],
+          ay = lum[p + step * cols] - lum[p - step * cols];
+        const diff = Math.hypot(ax, ay);
+        if (diff < (wash ? 34 : 20) && (!vivid || random() > 0.28)) continue;
+        const a = Math.atan2(ax, -ay) + (random() - 0.5) * 0.46;
+        const u = x * field.dx,
+          v = y * field.dy;
+        const len = field.dx * (1.2 + random() * (vivid ? 2.4 : 1.4));
+        const dx = Math.cos(a) * len,
+          dy = Math.sin(a) * len;
+        const shift = (vivid ? 31 : 11) * (random() - 0.33);
+        g.strokeStyle =
+          "rgb(" +
+          [0, 1, 2].map((k) => Math.round(data[p * 4 + k] + shift)).join(",") +
+          ")";
+        g.globalAlpha = wash ? 0.26 : vivid ? 0.66 : 0.37;
+        g.lineWidth = field.dx * (vivid ? 1.5 : 0.75);
+        g.beginPath();
+        g.moveTo(u - dx, v - dy);
+        g.quadraticCurveTo(u - dy * 0.23, v + dx * 0.23, u + dx, v + dy);
+        g.stroke();
+      }
+    g.globalAlpha = 1;
+  }
+  return plate;
 }
 
 export async function illustrate(
@@ -139,49 +229,74 @@ export async function illustrate(
   outline?: Blob,
 ) {
   const subject = tags.join(" ");
-  const face = /人物|人像|宠物|猫|狗|动物|合照|朋友|家庭/.test(subject);
+  const face = /人物|人像|宠物|猫|狗|动物|合照|朋友|家庭|保留细节/.test(
+    subject,
+  );
   const vista = !face && /风光|街景|湖|山|海|城市|天际线|高楼|河/.test(subject);
-  const ink = style === "ink",
-    pen = style === "pen",
-    wash = ink || style === "watercolor";
-  const graphic = /bauhaus|abstract|retro|ukiyo|modern/.test(style);
   const im = await createImageBitmap(painting);
-  let field: Grid, matte: ReturnType<typeof ground>;
+  const side = face ? 840 : 720;
+  const w = Math.max(
+    3,
+    Math.round((im.width * side) / Math.max(im.width, im.height)),
+  );
+  const h = Math.max(
+    3,
+    Math.round((im.height * side) / Math.max(im.width, im.height)),
+  );
+  let plate: HTMLCanvasElement, matte: ReturnType<typeof ground>;
   try {
-    field = grid(im, face || pen ? 840 : 720);
+    plate = miniature(im, w, h, style, face);
     matte = ground(grid(im, 150), vista);
   } finally {
     im.close();
   }
-  const { w, h, lum } = field;
-  // Only browser-painted studies share the photo's pixel coordinates. Their
-  // sketch may reuse the original shape boundaries, never its image layer.
-  let guide: Float32Array | undefined;
+  // A registered source can protect the silhouette. Only its coarse exterior
+  // opacity is used. No source values or contours enter the illustration.
   if (outline) {
     const reference = await createImageBitmap(outline);
     try {
       if (
         Math.abs(w * reference.height - h * reference.width) <=
         Math.max(reference.height, reference.width)
-      ) {
-        const sample = grid(reference, Math.max(w, h));
-        if (sample.w === w && sample.h === h) {
-          guide = sample.lum;
-          matte = ground(grid(reference, 150), vista);
-        }
-      }
+      )
+        matte = ground(grid(reference, 150), vista);
     } finally {
       reference.close();
     }
   }
-  const fine = washes(field, 2),
-    broad = washes(field, 7);
-  const plate = canvas(w, h),
-    g = plate.getContext("2d", { willReadFrequently: true })!;
-  const paint = g.createImageData(w, h),
-    out = paint.data,
-    random = noise(91);
+  const g = plate.getContext("2d")!;
+  const paint = g.getImageData(0, 0, w, h),
+    out = paint.data;
   const { w: mw, h: mh, keep } = matte;
+  // A landscape vignette ends on the principal ridgeline. Drop isolated
+  // background (e.g. an overhanging branch detached from the main hill).
+  if (vista) {
+    const connected = new Uint8Array(keep.length);
+    const queue: number[] = [];
+    const visit = (p: number) => {
+      if (p < 0 || p >= keep.length || connected[p] || keep[p] < 0.42) return;
+      connected[p] = 1;
+      queue.push(p);
+    };
+    for (let p = 0; p < keep.length; p++) {
+      const u = (p % mw) / mw,
+        v = Math.floor(p / mw) / mh;
+      if (
+        v > 0.48 ||
+        (u > 0.26 && u < 0.74) ||
+        Math.hypot(u - focus[0], v - focus[1]) < 0.2
+      )
+        visit(p);
+    }
+    for (let i = 0; i < queue.length; i++) {
+      const p = queue[i];
+      if (p % mw) visit(p - 1);
+      if (p % mw < mw - 1) visit(p + 1);
+      visit(p - mw);
+      visit(p + mw);
+    }
+    for (let p = 0; p < keep.length; p++) if (!connected[p]) keep[p] = 0;
+  }
   function protect(u: number, v: number) {
     const x = u * (mw - 1),
       y = v * (mh - 1);
@@ -198,16 +313,6 @@ export async function illustrate(
 
   // Keep the entire motif on a continuous base. The only irregular marks
   // are in open ground or at the extreme outside of the sheet.
-  const shade = new Float32Array(w * h);
-  const detail = new Float32Array(w * h);
-  const geometric = style === "bauhaus" || style === "abstract";
-  const lineWeight = geometric
-    ? 0.88
-    : graphic || pen
-      ? 0.46
-      : face
-        ? 0.24
-        : 0.12;
   for (let y = 0; y < h; y++)
     for (let x = 0; x < w; x++) {
       const u = (x + 0.5) / w,
@@ -225,7 +330,7 @@ export async function illustrate(
       const fade = ease((1.02 - corner + 0.06 * sweep) / 0.52);
       const focusWeight =
         1 - ease(Math.hypot(u - focus[0], v - focus[1]) * 3.1);
-      const base = (vista ? 0.1 : 0.0) * fade;
+      const base = (vista ? 0.042 : 0.0) * fade;
       const support =
         ease((v - 0.76) * 7.8) * ease((1.01 - dx + sweep * 0.03) / 0.38);
       const fringe =
@@ -238,96 +343,15 @@ export async function illustrate(
         (edge + 0.005 + sweep * 0.012 + fringe * 0.78) / fringeWidth,
       );
       const alpha =
-        Math.max(ease(fg), base, support, focusWeight * 0.23) *
+        Math.max(ease(fg), base, support, face ? 0 : focusWeight * 0.23) *
         outside *
-        (0.04 + 0.96 * ease((1.52 - corner + sweep * 0.08) / 0.6));
-      const L = lum[p];
-      const cross = (data: Float32Array, r: number) =>
-        (data[y * w + Math.min(w - 1, x + r)] +
-          data[y * w + Math.max(0, x - r)] +
-          data[Math.min(h - 1, y + r) * w + x] +
-          data[Math.max(0, y - r) * w + x]) *
-        0.25;
-      const small = L - cross(lum, 2),
-        large = L - cross(lum, 6);
-      const strength = ease((Math.abs(large) + Math.abs(small) - 6) / 32);
-      const t = geometric ? 0.61 : graphic ? 0.87 : 0.14 + strength * 0.73;
-      const rgb = p * 3;
-      const mid =
-        (broad[rgb] * 0.299 + broad[rgb + 1] * 0.587 + broad[rgb + 2] * 0.114) *
-          (1 - t) +
-        (fine[rgb] * 0.299 + fine[rgb + 1] * 0.587 + fine[rgb + 2] * 0.114) * t;
-      const value = mid + (L - mid) * (0.17 + strength * 0.62);
-      // Lift heavy paint shadows and draw just the dark side of an edge.
-      const tone = clip(value / 255);
-      const tint = pen
-        ? 0
-        : graphic
-          ? 6
-          : style === "baroque"
-            ? 40
-            : wash
-              ? 16
-              : 27;
-      const lifted =
-        value + tint * Math.sin(Math.PI * tone) + 12 * (1 - tone) ** 3;
-      const group = graphic
-        ? 0
-        : (face ? 5.1 : 6.6) * Math.sin((lifted * Math.PI) / 22);
-      const accent =
-        Math.max(-36, Math.min(34, small * 0.35 + large * 0.43)) * strength;
-      const grain = (random() + random() - 1) * 7;
-      let line = 0;
-      detail[p] = strength;
-      if (guide) {
-        const edge = guide[p] - cross(guide, 5);
-        // Local luminance differences, without the colour of the photograph.
-        const contrast = ease((Math.abs(edge) - 4) / 28);
-        line = Math.min(71, Math.max(-78, edge * contrast * lineWeight));
-        detail[p] = contrast;
-      }
-      const yOut = lifted - group + accent + grain + line;
-      shade[p] = guide ? guide[p] : value;
-      for (let k = 0; k < 3; k++) {
-        const c = fine[rgb + k] * t + broad[rgb + k] * (1 - t);
-        const warm = (1 - k) * (0.55 - tone) * -12;
-        const colorStrength =
-          (ink ? 0.88 : graphic ? 1 : 1.12) * (0.54 + 0.46 * ease(fg));
-        out[4 * p + k] = yOut + (c - mid) * colorStrength + warm;
-      }
+        (0.04 + 0.96 * ease((1.52 - corner + sweep * 0.08) / 0.6)) *
+        (vista
+          ? Math.max(focusWeight, ease((1.15 - corner + 0.11 * sweep) / 0.59))
+          : 1);
       out[4 * p + 3] = 255 * alpha;
     }
   g.putImageData(paint, 0, 0);
-  if (!pen) {
-    // Fine descriptive lines are clipped to the paint already laid down.
-    g.globalCompositeOperation = "source-atop";
-    g.lineJoin = "round";
-    g.lineCap = "round";
-    g.strokeStyle = ink ? "#3b3730" : "#452f2b";
-    for (const level of [57, 136, 205]) {
-      contours(
-        { lum: shade, cols: w, rows: h, dx: 1, dy: 1 },
-        level,
-        (line) => {
-          if (line.length < 14) return;
-          g.lineWidth = graphic ? 0.8 : 1.65;
-          g.globalAlpha = (level > 160 ? 0.09 : 0.235) * (0.6 + random() * 0.5);
-          g.beginPath();
-          g.moveTo(line[0][0], line[0][1]);
-          for (let i = 2; i < line.length; i += 2) {
-            const [a, b] = line[i - 1],
-              [x, y] = line[i];
-            const k =
-              Math.min(h - 1, Math.floor(b)) * w +
-              Math.min(w - 1, Math.floor(a));
-            if (detail[k] < 0.025) g.moveTo(x, y);
-            else g.quadraticCurveTo(a, b, x, y);
-          }
-          g.stroke();
-        },
-      );
-    }
-  }
   return trim(plate);
 }
 

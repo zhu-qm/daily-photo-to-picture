@@ -28,6 +28,8 @@
 
 [生活海报预览](docs/posters.jpg)由工作室用上述湖景、猫、花卉三张样片在本地生成。首页的 `lake-poster.jpg` 和 `flowers-poster.jpg` 为对应的单张海报。 [猫的海报](docs/cat-poster.jpg)对应其中的 `cat.jpg`，由本地转绘作品生成。
 
+[逐风格检查](docs/style-audit.md)的三张新旧对照图用项目内已有的湖景、城市与猫的照片，分别通过旧版和新版浏览器本地画笔及海报插画流程绘制。
+
 水彩参考包含萨金特的[《多洛米蒂山谷》](https://www.metmuseum.org/art/collection/search/12150)与霍默的[《百慕大的花园与平房》](https://www.metmuseum.org/art/collection/search/11121)等。钢笔速写参考梵高的[《圣玛丽镇的街道》](https://www.metmuseum.org/art/collection/search/336318)、[《麦田》](https://www.metmuseum.org/art/collection/search/335537)和[《祖阿夫兵》](https://www.metmuseum.org/art/collection/search/335536)。原作使用过苇笔、羽毛笔或混合媒材，网站借用其线条节奏和明暗组织来画钢笔速写。
 
 ## 诗句与字体

@@ -50,7 +50,7 @@ export async function verifyPainting(browser, base, dir) {
     );
     assert.ok(!bytes.includes(Buffer.from("No. 17")));
     illustrations++;
-    if (illustrations > 1)
+    if (illustrations === 2 || illustrations === 3)
       return route.fulfill({
         status: 502,
         json: { detail: "云端未返回插画，已保留上一版。" },
@@ -181,6 +181,39 @@ export async function verifyPainting(browser, base, dir) {
     assert.deepEqual(await posterPixels(), lettered);
     assert.equal(illustrations, 2);
     assert.equal(edits, 1);
+    await click("返回首页");
+    await click("艺术转绘");
+    await oil.click();
+    await click("示例 · 城市天际线");
+    await page.locator(".controls .match").waitFor();
+    await page.getByLabel("转绘模型").selectOption("local");
+    await click("绘制本地习作");
+    await page
+      .locator(".used")
+      .getByText(/本地画笔习作.*厚涂油画/)
+      .waitFor();
+    await click("用这幅画做海报");
+    const beforePair = await posterPixels();
+    const pairButton = "用 OpenAI 重绘原照和插画 · 2 次";
+    assert.deepEqual([edits, illustrations], [1, 2]);
+    await click(pairButton);
+    await page
+      .locator(".error")
+      .getByText(/单独重画插画/)
+      .waitFor();
+    assert.deepEqual(await posterPixels(), beforePair);
+    assert.deepEqual([edits, illustrations], [2, 3]);
+    await click(pairButton);
+    await page.getByText("恢复本地插画").waitFor();
+    assert.deepEqual([edits, illustrations], [3, 4]);
+    const fromPair = await posterPixels();
+    assert.deepEqual(fromPair[0], beforePair[0]);
+    assert.notDeepEqual(fromPair[1], beforePair[1]);
+    await click("查看画作");
+    await page
+      .locator(".used")
+      .getByText(/整幅重绘.*厚涂油画/)
+      .waitFor();
     assert.deepEqual(errors, []);
     console.log(
       "Unified style grid, local painting, photo kit, mocked full edit and recovery passed.",
@@ -189,6 +222,7 @@ export async function verifyPainting(browser, base, dir) {
     await page.screenshot({ path: dir + "/oil-failed.png", fullPage: true });
     throw e;
   } finally {
+    await page.unrouteAll({ behavior: "wait" });
     await page.close();
   }
 }

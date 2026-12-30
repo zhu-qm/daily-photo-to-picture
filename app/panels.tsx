@@ -180,7 +180,7 @@ export function SelectProvider({
       onChange={(e) => onChange(e.target.value as Provider)}
     >
       <option value="local">
-        {role === "image" ? "本地画笔 · 习作" : "本地光色分析"}
+        {role === "image" ? "本地画笔 · 预览" : "本地光色分析"}
       </option>
       {settings &&
         cloudProviders.map((id) => (
@@ -188,7 +188,7 @@ export function SelectProvider({
             {role === "image"
               ? id === "openai"
                 ? "OpenAI 整幅重绘"
-                : "DeepSeek 指导习作"
+                : "DeepSeek 指导 · 本地预览"
               : providerNames[id] + " · " + settings[id][role]}
             {!settings[id].ready && "（未配置）"}
           </option>

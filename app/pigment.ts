@@ -1,6 +1,13 @@
-import { canvas, makeBlob, scale, type Match, type PaintGuide } from "./studio";
+import {
+  canvas,
+  defaultControls,
+  makeBlob,
+  scale,
+  type Match,
+  type PaintGuide,
+} from "./studio";
 
-import { blockIn } from "./composition";
+import { blockIn, brushFlow } from "./composition";
 import { patches, penDrawing, printDrawing } from "./drawing";
 const clamp = (x: number, high = 1) => Math.max(0, Math.min(high, x));
 const light = (c: number[]) => 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
@@ -20,7 +27,11 @@ export async function study(
   match: Match,
   guide?: PaintGuide,
   subjects: string[] = [],
+  controls = defaultControls,
+  focus: [number, number] = [0.5, 0.5],
 ) {
+  const expression = controls.expression / 100;
+  const fidelity = controls.fidelity / 100;
   const photoStudy = await scale(photo, 1600);
   const { width: w, height: h } = photoStudy,
     surface = canvas(w, h);
@@ -36,7 +47,14 @@ export async function study(
     /人物|人像|宠物|猫|狗|动物|合照|朋友|家庭|保留细节/.test(t),
   );
   const water = subjects.some((t) => /湖|海|水面|河/.test(t));
-  const source = blockIn(photoStudy, style, face, architecture);
+  const source = blockIn(
+    photoStudy,
+    style,
+    face,
+    architecture,
+    controls,
+    focus,
+  );
   const ramp = tintRamp(guide?.palette ?? match.palette);
   const scaleFactor = (Math.max(w, h) / 1500) * (guide?.stroke ?? 1);
   let seed = 1775 + (match.id ?? 0);
@@ -56,6 +74,8 @@ export async function study(
     guide,
     face,
     architecture,
+    expression,
+    fidelity,
   };
   if (
     style === "pen" ||
@@ -71,13 +91,14 @@ export async function study(
   }
   if (!oil && !fine && !ink && !wash)
     throw Error("当前画风缺少绘制方法，请刷新后重新选择。");
+  const flow = brushFlow(source, focus);
   const output = ctx.createImageData(w, h),
     d = output.data;
   const relief = new Float32Array(w * h);
   const paper = wash
     ? [254, 250, 240]
     : ink
-      ? [247, 242, 224]
+      ? [251, 248, 237]
       : [215, 183, 145];
   for (let i = 0; i < d.length; i += 4) {
     d[i] = paper[0];
@@ -96,9 +117,15 @@ export async function study(
   ) {
     const z = lum / 255,
       ref = ramp[Math.round(lum)];
-    const temperature = signed() * (style === "impression" ? 26 : oil ? 18 : 6);
-    const value = signed() * (oil ? 13 : 7);
-    const tint = guide?.strength ?? (ink ? 0.035 : oil ? 0.16 : 0.23);
+    const temperature =
+      signed() *
+      (style === "impression" ? 27 : oil ? 15 : ink ? 1 : 5) *
+      (0.46 + 0.9 * expression);
+    const value = signed() * (oil ? 11 : fine ? 3 : 5);
+    const tint =
+      (guide?.strength ??
+        (ink ? 0.025 : oil ? 0.16 : style === "renaissance" ? 0.16 : 0.21)) *
+      (0.5 + 0.82 * expression);
     const color = [];
     for (let k = 0; k < 3; k++) {
       const n = rgb[4 * p + k];
@@ -106,24 +133,30 @@ export async function study(
       if (ink)
         c =
           paper[k] -
-          Math.pow(clamp(1.12 - z * 1.4), 1.6) * 234 -
+          Math.pow(clamp(1.16 - z * (1.32 + 0.32 * expression)), 1.36) * 232 -
           Math.min(26, contrast * 0.15) +
           (n - lum) * 0.042;
       else if (style === "baroque")
-        c = (0.83 * n + 0.17 * lum) * (0.49 + 0.78 * z) + [14, 2, -8][k];
+        c = (0.86 * n + 0.14 * lum) * (0.59 + 0.68 * z) + [16, 4, -6][k];
       else if (style === "renaissance")
-        c = 0.68 * n + 0.09 * lum + Math.sqrt(z) * [69, 48, 27][k];
+        c = 0.75 * n + 0.085 * lum + Math.sqrt(z) * [55, 39, 22][k];
       else if (wash) {
-        const stain = (n - lum) * 1.62;
+        const stain = (n - lum) * (1.29 + 0.84 * expression);
         c =
-          lum + stain + (1 - z) * [19, 13, 24][k] + 44 * Math.sin(Math.PI * z);
+          lum + stain + (1 - z) * [16, 11, 21][k] + 34 * Math.sin(Math.PI * z);
       } else {
         const warm = z * z;
         c =
           lum * (style === "impression" ? 1.1 : 1.02) +
-          (n - lum) * (style === "post" ? 1.82 : 1.46) +
+          (n - lum) *
+            (1.16 +
+              expression * (style === "post" ? 1.23 : thick ? 0.93 : 0.69)) +
           (1 - z) * [16, 7, 35][k] +
           warm * [13, 2, -5][k];
+        if (style === "impression")
+          c += expression * ((1 - z) * [6, 4, 31][k] + z * [14, 10, -8][k]);
+        if (thick)
+          c += expression * ((1 - z) * [-7, 0, -16][k] + z * [12, 5, -4][k]);
       }
       c += value + temperature * (1 - k);
       color.push(clamp(c + (ref[k] - c) * tint, 255));
@@ -152,7 +185,7 @@ export async function study(
     const bend =
       style === "post"
         ? 0.72 * Math.cos((y * 8) / h - (x * 4) / w)
-        : signed() * (ink ? 0.54 : wash ? 0.25 : thick ? 0.1 : 0.28);
+        : signed() * (ink ? 0.7 : wash ? 0.25 : thick ? 0.07 : 0.28);
     const taper = ink
       ? 0.88
       : wash
@@ -162,8 +195,8 @@ export async function study(
           : oil
             ? 0.23 + random() * 0.33
             : 0.44;
-    const skew = signed() * 0.22,
-      dry = ink ? 0.33 : wash ? 0.05 : oil ? 0.14 : 0.06;
+    const skew = signed() * (thick ? 0.43 : 0.22),
+      dry = ink ? 0.39 : wash ? 0.05 : thick ? 0.075 : oil ? 0.14 : 0.06;
     // A drying wash leaves a pigment rim. Wet joins have a wider, softer fringe.
     const wet = wash && width > 8 && random() < 0.76;
     const ripple = wash ? random() * 6 : 0;
@@ -180,8 +213,12 @@ export async function study(
       right = Math.min(w - 1, Math.ceil(x + dx));
     const top = Math.max(0, Math.floor(y - dy)),
       bottom = Math.min(h - 1, Math.ceil(y + dy));
-    const load = (0.65 + random() * 0.7) * Math.min(1, width / 8 + 0.24);
-    const pigment = (random() - 0.5) * (oil ? 46 : 19);
+    const load =
+      (0.65 + random() * 0.7) *
+      Math.min(1, width / 8 + 0.24) *
+      (thick ? 0.39 + light(color) / 210 : 1);
+    const pigment = (random() - 0.5) * (oil ? 46 : fine ? 8 : 19);
+    const dryInk = ink && width < 14;
     for (let yy = top; yy <= bottom; yy++) {
       let u = ((left - x) * a + (yy - y) * b) / half;
       let v = (-(left - x) * b + (yy - y) * a) / radius;
@@ -199,18 +236,19 @@ export async function study(
         const tip = ends[j] - Math.abs(u + skew * pos) - 0.16 * dist * dist;
         if (tip <= 0) continue;
         const strand = wash ? 0 : grooves[j];
+        if (dryInk && strand < -0.084 && u > -0.45 + strand) continue;
         const distance = Math.min(edge * radius, tip * half);
         const pool =
           wash && !wet ? Math.max(0, 1 - Math.abs(distance - 1.6) * 0.55) : 0;
         const coverage =
           alpha *
           Math.min(1, distance / (wet ? radius * 0.69 : 0.72)) *
-          (1 + pool * 0.38);
+          (1 + pool * 0.47);
         const p = yy * w + xx,
           i = p * 4;
         const streak = wash
           ? -pool * 15 + pos * pigment * 0.4
-          : strand * (thick ? 43 : 24) + pos * pigment;
+          : strand * (thick ? 43 : fine ? 9 : 24) + pos * pigment;
         d[i] += (color[0] + streak - d[i]) * coverage;
         d[i + 1] += (color[1] + streak * 0.8 - d[i + 1]) * coverage;
         d[i + 2] +=
@@ -234,14 +272,14 @@ export async function study(
     : ink
       ? [122, 55, 24, 11, 5]
       : thick
-        ? [114, 62, 34, 19, 10]
+        ? [132, 74, 39, 18, 8]
         : style === "post"
           ? [78, 42, 22, 13, 7]
           : oil
-            ? [79, 39, 18, 11, 6]
+            ? [77, 36, 15, 9, 5]
             : style === "baroque"
               ? [112, 58, 27, 14, 6]
-              : [92, 46, 20, 10, 5];
+              : [94, 43, 17, 8, 4];
   if (face) widths.push(3);
   const direction = guide
     ? {
@@ -254,7 +292,12 @@ export async function study(
   for (const [layer, diameter] of widths.entries()) {
     const size = Math.max(
       1.8,
-      diameter * scaleFactor * (face ? 0.78 : architecture || fine ? 0.84 : 1),
+      diameter *
+        scaleFactor *
+        (face ? 0.78 : architecture || fine ? 0.84 : 1) *
+        (layer < 3
+          ? 0.8 + expression * 0.48
+          : 1.16 - 0.43 * fidelity + 0.19 * expression),
     );
     const step =
       size *
@@ -289,7 +332,11 @@ export async function study(
       );
       const p = at(x, y),
         L = lum[p];
-      if (wash && (L > 232 || (L > 193 && random() < 0.67))) continue;
+      const zone = flow.at(x, y);
+      const attention = flow.detail[zone] * fidelity;
+      const accent = attention > 0.46 && layer >= 3;
+      if (wash && (L > 232 || (L > 193 && !accent && random() < 0.67)))
+        continue;
       if (ink && L > 209 && layer < 3) continue;
       if (!face && style === "baroque" && layer > 2 && L < 60 && random() < 0.7)
         continue;
@@ -305,7 +352,9 @@ export async function study(
       if (layer >= 2) {
         // Never correct a stroke back towards the original pixel. Last marks
         // describe a few edges and light accents, not every window or leaf.
-        const cutoff = [0, 0, 15, 42, 72, 85][layer];
+        const cutoff =
+          [0, 0, 15, 42, 72, 85][layer] *
+          (1.06 + 0.36 * expression - 0.82 * attention);
         if (face && layer >= 4) {
           // Small high-contrast islands can have near-zero gradient
           // at the centre (a catchlight surrounded by a dark iris).
@@ -321,10 +370,22 @@ export async function study(
           )
             continue;
         } else {
-          const fill = style === "post" ? 0.94 : oil ? 0.52 : fine ? 0.46 : 0.3;
+          const fill =
+            style === "post"
+              ? 0.83
+              : thick
+                ? 0.33
+                : oil
+                  ? 0.64
+                  : fine
+                    ? 0.49
+                    : 0.24;
           const odds = layer === 2 ? fill : layer === 3 ? fill * 0.19 : 0;
           if (strength < cutoff && random() > odds) continue;
-          if (layer === 4 && random() > (ink ? 0.53 : fine ? 0.71 : 0.38))
+          if (
+            layer === 4 &&
+            random() > (ink ? 0.42 : fine ? 0.54 : 0.27) + attention * 0.76
+          )
             continue;
         }
       }
@@ -333,6 +394,15 @@ export async function study(
         angle = direction ?? (ink ? -0.98 : match.id === 125234 ? 0 : -0.14);
         angle += signed() * (ink ? 0.83 : 0.41);
       } else angle += signed() * (strength > 65 ? 0.1 : 0.29);
+      // Follow the larger form through quiet passages. Fine edges retain
+      // the local tangent rather than acquiring the texture of the sky.
+      if (layer > 0 && strength < 92 && flow.coherence[zone] > 0.18) {
+        const delta = flow.angle[zone] - angle;
+        angle +=
+          (delta - Math.round(delta / Math.PI) * Math.PI) *
+          flow.coherence[zone] *
+          (0.96 - strength / 125);
+      }
       // Keep quiet reflections horizontal. Straight pulls articulate façades
       // without attempting to reproduce the grid of every window.
       if ((oil || fine || ink || wash) && architecture) {
@@ -352,19 +422,39 @@ export async function study(
           1.12 * Math.sin((7 * x) / w + (3 * y) / h) +
           0.7 * Math.sin((12 * y) / h) +
           signed() * 0.13;
-      if (thick && strength < 58 && !architecture && (!water || y < 0.58 * h))
-        angle = -0.56 + signed() * 0.27;
+      if (
+        thick &&
+        strength < 58 &&
+        !architecture &&
+        (!water || y < 0.58 * h) &&
+        flow.coherence[zone] < 0.38
+      )
+        angle =
+          (direction ?? -0.47) +
+          0.38 * Math.sin((6 * x) / w - (5 * y) / h) +
+          signed() * 0.21;
       const col = mix(data, p, L, strength);
       const isEdge = strength > 65 && layer > 0;
       let width = size * (0.89 + random() * 0.59) * (isEdge ? 0.72 : 1);
       let len = size * (1.86 + random() * 1.72) * (ink ? 1.21 : 1);
-      if (style === "impression") len *= architecture ? 0.9 : 0.73;
+      if (style === "impression") {
+        len *= architecture ? 0.83 : 0.66;
+        if (layer >= 2) width *= 0.83;
+      }
+      if (thick && layer <= 2) {
+        len *= 0.92;
+        width *= 1.13;
+      }
       if (style === "post") {
         len *= 1.3;
         width *= 0.68;
       }
       if (ink && layer >= 3) width *= 0.56;
-      if (wash && layer >= 3) len *= 0.78;
+      if (wash && layer >= 3) len *= 0.74;
+      if (accent) {
+        width *= 1 - 0.31 * attention;
+        len *= 1 - 0.28 * attention;
+      }
       if (!face && style === "baroque" && L > 175 && layer > 1) width *= 1.38;
       if (wash && layer < 2) width *= 1.27;
       if (isEdge) {
@@ -375,30 +465,107 @@ export async function study(
           Math.max(
             Math.abs(sample(dx, dy) - L),
             Math.abs(sample(-dx, -dy) - L),
-          ) > 40
+          ) >
+          51 - 26 * fidelity
         )
           len *= 0.62;
         else if (architecture && oil) len *= 1.32;
       }
       const alpha = wash
-        ? (0.19 + 0.52 * Math.pow(1 - L / 255, 0.75)) * (layer < 2 ? 0.74 : 1)
+        ? (0.21 + 0.57 * Math.pow(1 - L / 255, 0.75)) *
+          (layer < 2 ? 0.72 : accent ? 1.12 : 0.92)
         : layer === 0
           ? 0.99
           : ink
             ? 0.46 + random() * 0.38
             : fine
-              ? 0.72
+              ? style === "renaissance"
+                ? 0.49
+                : 0.68
               : 0.96;
       dab(x, y, angle, len, width, col, alpha);
+      // Break the local colour into paired notes. Keep these inside the
+      // established planes so they do not move an eye or a roof line.
+      if (
+        style === "impression" &&
+        layer === 2 &&
+        strength < 75 &&
+        random() < 0.56
+      ) {
+        const warm = random() < 0.5;
+        const echo = col.map(
+          (c, k) =>
+            c + (warm ? [43, 28, -9] : [-18, 3, 38])[k] * (0.35 + expression),
+        );
+        const offset = width * 0.37;
+        dab(
+          x - offset * Math.sin(angle),
+          y + offset * Math.cos(angle),
+          angle + signed() * 0.24,
+          len * 0.79,
+          width * 0.42,
+          echo,
+          0.87,
+        );
+      }
     }
     await new Promise((resolve) => setTimeout(resolve, 0));
   }
+  // The last accents straddle a change of plane. Pick the lit or shaded
+  // side of the edge, then pull a knife, pointed nib or dry brush along it.
+  // Skip competing transitions (foliage, tiled walls, fur).
+  if (!face && (thick || ink || wash || fine)) {
+    const spacing = Math.max(2, 9 * scaleFactor);
+    const field = patches(source, spacing * 0.6);
+    const tone = (x: number, y: number) => field.lum[field.at(x, y)];
+    for (let v = 0; v < h; v += spacing)
+      for (let u = 0; u < w; u += spacing) {
+        const x = u + random() * spacing,
+          y = v + random() * spacing;
+        const zone = flow.at(x, y);
+        if (random() > (0.17 + fidelity * 0.82) * flow.detail[zone]) continue;
+        const gx = tone(x + spacing, y) - tone(x - spacing, y);
+        const gy = tone(x, y + spacing) - tone(x, y - spacing);
+        const gradient = Math.hypot(gx, gy);
+        if (gradient < (thick ? 27 : 38)) continue;
+        const nx = gx / gradient,
+          ny = gy / gradient;
+        const lightSide = thick || (fine && random() < 0.78);
+        const reach = spacing * (lightSide ? 0.62 : -0.62);
+        const px = x + reach * nx,
+          py = y + reach * ny;
+        const sample = field.at(px, py),
+          L = field.lum[sample];
+        if ((lightSide && L < 112) || (!lightSide && L > 145)) continue;
+        const half = spacing * (0.85 + random());
+        if (
+          Math.abs(tone(px + ny * half, py - nx * half) - L) > 39 ||
+          Math.abs(tone(px - ny * half, py + nx * half) - L) > 39
+        )
+          continue;
+        const base = mix(field.data, sample, L, gradient);
+        const lift = lightSide ? (thick ? 42 : 19) : ink ? -29 : -17;
+        const color = base.map((c) =>
+          clamp(c + lift * (0.5 + expression * 0.75), 255),
+        );
+        const thickness = thick ? 0.73 : wash ? 0.47 : ink ? 0.38 : 0.25;
+        dab(
+          px,
+          py,
+          Math.atan2(nx, -ny),
+          half * 2,
+          spacing * thickness,
+          color,
+          thick ? 0.97 : 0.64,
+        );
+      }
+  }
   const intensity = thick
-    ? 72
+    ? 58 + 38 * expression
     : style === "post"
       ? 47
       : oil
-        ? 36
+        ? 17 + 16 * expression
         : style === "baroque"
           ? 13
           : fine

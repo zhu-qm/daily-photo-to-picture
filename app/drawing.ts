@@ -41,6 +41,8 @@ type Drawing = {
   style: string;
   face: boolean;
   architecture: boolean;
+  expression: number;
+  fidelity: number;
 };
 
 // Follow the boundaries of broad value masses. Link adjacent intersections
@@ -129,25 +131,40 @@ function keyLines(opts: Drawing) {
   ctx.lineJoin = "round";
   const field = patches(
     source,
-    Math.max(1.8, (face ? 2.3 : opts.architecture ? 8.6 : 6.7) * size),
+    Math.max(
+      1.8,
+      (face ? 2.3 : opts.architecture ? 7.3 : 6.4) *
+        size *
+        (1.3 - 0.55 * opts.fidelity),
+    ),
   );
-  for (const level of face ? [46, 90, 142, 188] : [63, 119, 178]) {
+  for (const level of face ? [46, 90, 142, 188] : [72, 131, 187]) {
     contours(field, level, (line) => {
-      if (!face && line.length < (opts.architecture ? 16 : 10)) return;
-      if (opts.architecture && !face) line = corners(line, 2.3 * size);
+      const minPath =
+        (opts.architecture ? 20 : 15) *
+        (1.35 - 0.62 * opts.fidelity + 0.15 * opts.expression);
+      if (!face && line.length < minPath) return;
+      if (!face)
+        line = corners(
+          line,
+          (opts.architecture ? 2.8 : 1.9) * size * (1.6 - opts.fidelity),
+        );
+      if (line.length < 2) return;
       const n = line.length;
       ctx.lineWidth = Math.max(
         0.52,
-        (1.1 + random() * 1.23 + Math.min(n / 40, 1.77)) * size,
+        (1.05 + random() * 1.17 + Math.min(n / 30, 1.44)) *
+          size *
+          (0.8 + 0.55 * opts.expression),
       );
-      ctx.globalAlpha = (level > 160 ? 0.46 : 0.74) * (0.7 + random() * 0.3);
-      const jitter = 1.1 * size;
+      ctx.globalAlpha = (level > 160 ? 0.53 : 0.94) * (0.77 + random() * 0.23);
+      const jitter = (0.6 + opts.expression) * size;
       ctx.beginPath();
       ctx.moveTo(line[0][0], line[0][1]);
       for (let i = 1; i < n; i++) {
         const [x, y] = line[i],
           [px, py] = line[i - 1];
-        if (random() < 0.022) ctx.moveTo(x, y);
+        if (random() < (level > 160 ? 0.075 : 0.016)) ctx.moveTo(x, y);
         else
           ctx.quadraticCurveTo(
             px + (random() - 0.5) * jitter,
@@ -156,6 +173,7 @@ function keyLines(opts: Drawing) {
             (y + py) * 0.5,
           );
       }
+      ctx.lineTo(line[n - 1][0], line[n - 1][1]);
       ctx.stroke();
     });
   }
@@ -185,14 +203,17 @@ export function penDrawing(opts: Drawing) {
       ]
     : -0.94;
   for (let pass = 0; pass < 2; pass++) {
-    const step = Math.max(2.7, (pass ? 7.4 : 6.6) * size);
+    const step = Math.max(
+      2.7,
+      (pass ? 7.6 : 6.9) * size * (1.23 - 0.35 * opts.expression),
+    );
     const pitch = step * 3.8;
     for (let y = 0; y < h + pitch; y += pitch)
       for (let x = 0; x < w + pitch; x += pitch) {
         const cx = x + (random() - 0.5) * pitch,
           cy = y + (random() - 0.5) * pitch;
         const center = lum[at(cx, cy)];
-        if (center > (pass ? 70 : opts.architecture ? 98 : 119)) continue;
+        if (center > (pass ? 57 : opts.architecture ? 97 : 114)) continue;
         const gx = lum[at(cx + pitch, cy)] - lum[at(cx - pitch, cy)];
         const gy = lum[at(cx, cy + pitch)] - lum[at(cx, cy - pitch)];
         if (!pass && center > 83 && Math.abs(gx) + Math.abs(gy) < 18) continue;
@@ -215,8 +236,13 @@ export function penDrawing(opts: Drawing) {
             ((pass ? 85 : 157) - lum[at(mx, my)]) / (pass ? 68 : 124),
           );
           if (random() > darkness * 1.08) continue;
-          ctx.globalAlpha = 0.4 + 0.55 * darkness;
-          const length = pitch * (0.39 + random() * 0.47 + darkness * 0.33);
+          ctx.globalAlpha = 0.47 + 0.52 * darkness;
+          // Stop the hatching at the edge of the shadow.
+          const edge = Math.abs(gx) + Math.abs(gy);
+          const length =
+            pitch *
+            (0.38 + random() * 0.48 + darkness * 0.33) *
+            (edge > 78 ? 1 - 0.47 * opts.fidelity : 1);
           nib(
             ctx,
             mx,
@@ -225,7 +251,7 @@ export function penDrawing(opts: Drawing) {
             length,
             Math.max(
               0.42,
-              size * (0.85 + darkness * 1.18) * (0.6 + random() * 0.72),
+              size * (0.93 + darkness * 1.55) * (0.66 + random() * 0.72),
             ),
             curvature,
           );
@@ -361,16 +387,21 @@ export function printDrawing(opts: Drawing) {
               "#faf1cf",
             ];
   const angular = modern || grid || facets;
+  const { expression, fidelity } = opts;
+  const grouping = face
+    ? 1.09 - 0.18 * fidelity
+    : 1.04 + 0.52 * expression - 0.62 * fidelity;
   const field = patches(
     source,
-    Math.max(1, size * (face ? 1.95 : grid ? 9 : angular ? 7 : 5.5)),
+    Math.max(1, size * (face ? 1.95 : grid ? 9 : angular ? 7 : 5.5) * grouping),
   );
   const { lum, cols } = field;
   const palette = colors.map((color, i) => {
     const level = Math.round((255 * i) / (colors.length - 1));
     const pigments = color.match(/[0-9a-f]{2}/gi)!.map((c, k) => {
       const v = parseInt(c, 16);
-      return Math.round(v + (ramp[level][k] - v) * (guide?.strength ?? 0.12));
+      const tint = (guide?.strength ?? 0.16) * (1.36 - 0.76 * expression);
+      return Math.round(v + (ramp[level][k] - v) * tint);
     });
     return "rgb(" + pigments.join(",") + ")";
   });
@@ -379,15 +410,18 @@ export function printDrawing(opts: Drawing) {
   for (let p = 0; p < lum.length; p++) {
     const warm = field.data[4 * p] - field.data[4 * p + 2];
     if (opts.architecture) lum[p] = clamp((lum[p] - 102) * 1.44 + 103, 255);
-    if (retro) lum[p] += warm * (face ? 0.25 : 0.42);
+    if (wood) lum[p] += warm * 0.23;
+    if (retro) lum[p] += warm * (face ? 0.23 : 0.22 + 0.32 * expression);
     if (facets) lum[p] += warm * 0.37 + 26 * ((p % cols) / cols - 0.5);
-    if (grid) lum[p] += warm * 0.53;
+    if (grid) lum[p] += warm * (0.26 + 0.38 * expression);
     if (face && lum[p] < 75) lum[p] = Math.max(0, lum[p] * 1.5 - 21);
   }
   const tol =
     size *
     (face ? 0.96 : grid ? 20 : facets ? 13 : modern ? 8 : retro ? 4 : 2.8) *
-    (opts.architecture ? 0.72 : 1);
+    (opts.architecture ? 0.72 : 1) *
+    grouping *
+    (face ? 1 : 1.12 + expression * 0.35 - fidelity * 0.54);
   const levels = colors
     .slice(1)
     .map((_, i) => ((i + 0.63) * 255) / colors.length);
@@ -408,20 +442,27 @@ export function printDrawing(opts: Drawing) {
         ctx.fillStyle = wash;
       }
       ctx.fill(path, "evenodd");
-      if (wood || (grid && i === 0)) {
+      // Reserve the dark key block for the principal shapes. Stroking
+      // every tonal step makes e.g. clouds look like a contour map.
+      if ((wood && (i === 0 || i === 2 || i === 4)) || (grid && i === 0)) {
         ctx.strokeStyle = palette[0];
         ctx.lineWidth = Math.max(
           0.67,
-          size * (grid ? 5.5 : i < 3 ? 3.15 : 1.4),
+          size *
+            (grid ? 4.5 : i === 0 ? 3.9 : i === 2 ? 2.2 : 1.1) *
+            (0.68 + 0.65 * expression),
         );
         ctx.stroke(path);
       }
-      if ((retro || modern) && i % 2 === 0) {
+      if ((retro && (i === 0 || i === 2)) || (modern && i % 2 === 0)) {
         ctx.save();
         ctx.clip(path, "evenodd");
-        ctx.globalAlpha = modern ? 0.46 : 0.38;
+        ctx.globalAlpha = (modern ? 0.47 : 0.44) * (0.55 + 0.76 * expression);
         ctx.fillStyle = ctx.strokeStyle = palette[i];
-        const step = Math.max(5, (retro ? 12 : 9) * size);
+        const step = Math.max(
+          5,
+          (retro ? 12 : 9) * size * (0.84 + 0.5 * expression),
+        );
         ctx.beginPath();
         for (let y = 0; y < h; y += step) {
           if (modern) {
@@ -431,41 +472,18 @@ export function printDrawing(opts: Drawing) {
             continue;
           }
           for (let x = 0; x < w; x += step) {
-            const radius = step * (0.12 + random() * 0.12);
+            // Follow the value of this plane rather than a uniform screen.
+            const depth = clamp(
+              (levels[i + 1] - lum[field.at(x, y)]) /
+                (levels[i + 1] - levels[i]),
+            );
+            const radius = step * (0.07 + 0.24 * depth + random() * 0.035);
             ctx.moveTo(x + radius, y);
             ctx.arc(x, y, radius, 0, Math.PI * 2);
           }
         }
         if (modern) ctx.stroke();
         else ctx.fill();
-        ctx.restore();
-      }
-      // A registration disc on the light plate, picked from the quiet side.
-      if (
-        !face &&
-        (grid || retro) &&
-        i === levels.length - (opts.architecture ? 1 : 2)
-      ) {
-        ctx.save();
-        ctx.clip(path, "evenodd");
-        const x =
-          lum[field.at(0.26 * w, 0.19 * h)] > lum[field.at(0.74 * w, 0.19 * h)]
-            ? 0.26
-            : 0.74;
-        ctx.beginPath();
-        ctx.arc(x * w, h * 0.19, h * (retro ? 0.129 : 0.16), 0, Math.PI * 2);
-        ctx.fillStyle = palette[grid ? 2 : 3];
-        ctx.fill();
-        if (retro) {
-          ctx.fillStyle = palette.at(-1)!;
-          for (let j = 0; j < 6; j++)
-            ctx.fillRect(
-              0,
-              h * (0.19 + j * 0.021),
-              w,
-              h * (0.003 + j * 0.0018),
-            );
-        }
         ctx.restore();
       }
     },

@@ -33,7 +33,7 @@ type Grid = ReturnType<typeof grid>;
 // Estimate open background on a small grid. Travel from the outside costs
 // little in a smooth field and stops at a silhouette. Never key out an entire
 // colour (white fur, eye lights and pale shirts belong to the drawing too).
-function ground(field: Grid, scene: boolean) {
+function ground(field: Grid, scene: boolean, protectFeatures = false) {
   const { w, h, d } = field;
   const n = w * h,
     cost = new Float32Array(n).fill(Infinity);
@@ -78,6 +78,13 @@ function ground(field: Grid, scene: boolean) {
           pass === 0 ? Math.max(keep[p], mean) : mean * 0.75 + keep[p] * 0.25;
       }
     keep.set(work);
+  }
+  // Smoothing must not thin a well-supported ear tip or fingertip.
+  // Restore the core of the silhouette while leaving its soft rim in place.
+  if (protectFeatures) {
+    for (let p = 0; p < n; p++) {
+      if (cost[p] >= 27) keep[p] = Math.max(keep[p], 0.98);
+    }
   }
   // If there is too little evidence for a silhouette, keep the whole scene.
   let coverage = 0;
@@ -297,7 +304,7 @@ export async function illustrate(
   let plate: HTMLCanvasElement, matte: ReturnType<typeof ground>;
   try {
     plate = miniature(im, w, h, style, face);
-    matte = ground(grid(im, 150), vista);
+    matte = ground(grid(im, 150), vista, face);
   } finally {
     im.close();
   }
@@ -310,7 +317,7 @@ export async function illustrate(
         Math.abs(w * reference.height - h * reference.width) <=
         Math.max(reference.height, reference.width)
       )
-        matte = ground(grid(reference, 150), vista);
+        matte = ground(grid(reference, 150), vista, face);
     } finally {
       reference.close();
     }
@@ -334,6 +341,22 @@ export async function illustrate(
     );
   }
 
+  // Vary the length of individual bristles in the narrow perimeter only.
+  // Separate the horizontal and vertical ends to avoid a repeated diagonal comb.
+  const random = noise(11939);
+  function fringeProfile(length: number) {
+    const offsets = new Float32Array(length);
+    let slow = 0,
+      fast = 0;
+    for (let i = 0; i < length; i++) {
+      slow = 0.95 * slow + (random() - 0.5) * 0.011;
+      fast = 0.56 * fast + (random() - 0.5) * 0.012;
+      offsets[i] = slow + fast;
+    }
+    return offsets;
+  }
+  const ends = fringeProfile(w),
+    sides = fringeProfile(h);
   // Keep the entire motif on a continuous base. The only irregular marks
   // are in open ground or at the extreme outside of the sheet.
   for (let y = 0; y < h; y++)
@@ -346,9 +369,8 @@ export async function illustrate(
         dy = Math.abs(v - 0.5) * 2;
       const edge = Math.min(1 - dx, 1 - dy);
       const sweep =
-        0.44 * Math.sin(y * 0.119 + x * 0.014) +
-        0.35 * Math.sin(x * 0.073 - y * 0.043) +
-        0.21 * Math.sin(x * 0.36 + y * 0.32);
+        0.48 * Math.sin(y * 0.089 + x * 0.014) +
+        0.41 * Math.sin(x * 0.061 - y * 0.043);
       const corner = Math.pow(dx, 3) + Math.pow(dy, 3);
       const fade = ease((1.02 - corner + 0.06 * sweep) / 0.52);
       const focusWeight =
@@ -356,12 +378,8 @@ export async function illustrate(
       const base = (vista ? 0.042 : 0.0) * fade;
       const support =
         ease((v - 0.76) * 7.8) * ease((1.01 - dx + sweep * 0.03) / 0.38);
-      const fringe =
-        0.009 * Math.sin(x * 0.031 + y * 0.017) +
-        0.009 * Math.sin(y * 0.055 - x * 0.023) +
-        0.008 * Math.sin(y * 0.19 + x * 0.14) +
-        0.006 * Math.sin(y * 0.88 + x * 0.31);
-      const fringeWidth = 0.048 + 0.07 * ease(Math.min(dx, dy));
+      const fringe = dx > dy ? sides[y] : ends[x];
+      const fringeWidth = 0.037 + 0.055 * ease(Math.min(dx, dy));
       const outside = ease(
         (edge + 0.005 + sweep * 0.012 + fringe * 0.78) / fringeWidth,
       );

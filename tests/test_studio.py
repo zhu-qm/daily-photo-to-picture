@@ -281,7 +281,9 @@ class Studio(unittest.TestCase):
             files = {"file": ("work.png", painting, "image/png")}
             self.assertEqual(
                 self.client.post(
-                    "/api/illustrate", files=files, data={"style": "impasto"}
+                    "/api/illustrate",
+                    files=files,
+                    data={"style": "impasto"},
                 ).status_code,
                 429,
             )
@@ -491,8 +493,36 @@ class Studio(unittest.TestCase):
         self.assertIn("缩印", r.json()["detail"])
         call.assert_awaited_once()
 
+    def test_control_bounds_before_dispatch(self):
+        data = {"work_id": 125234, "style": "impasto", "provider": "openai"}
+        with (
+            patch("server.providers.edit_openai") as paint,
+            patch("server.providers.illustrate_openai") as draw,
+        ):
+            for endpoint in ("paint", "paint-kit", "paint-pair", "illustrate"):
+                for bad in ({"expression": -1}, {"fidelity": 101}, {"fidelity": "abc"}):
+                    r = self.client.post(
+                        "/api/" + endpoint, files=self.file, data={**data, **bad}
+                    )
+                    self.assertEqual(r.status_code, 422)
+            paint.assert_not_awaited()
+            draw.assert_not_awaited()
+        self.assertEqual(main.counts("openai")["image"], 0)
+
+    def test_control_extremes_preserve_identity_and_require_repainting(self):
+        for style in MEDIA:
+            low = repaint_prompt(None, style, main.PaintControls(0, 0))
+            high = repaint_prompt(None, style, main.PaintControls(100, 100))
+            self.assertIn("克制的小笔", low)
+            self.assertIn("概括轮廓内部细节", low)
+            self.assertIn("大胆的大形", high)
+            self.assertIn("面部特征", high)
+            for prompt in (low, high):
+                self.assertIn("数量、身份和空间关系", prompt)
+                self.assertIn("禁止保留摄影底层", prompt)
+
     def test_export_matches_model_request_without_calling_a_model(self):
-        data = {"work_id": 125234, "style": "impasto"}
+        data = {"work_id": 125234, "style": "impasto", "expression": 90, "fidelity": 35}
         with patch.dict("os.environ", {}, clear=True):
             r = self.client.post("/api/paint-kit", files=self.file, data=data)
         self.assertEqual(200, r.status_code)
@@ -505,6 +535,8 @@ class Studio(unittest.TestCase):
             )
             prompt = kit.read("prompt.txt").decode()
             for marker in (
+                "转绘强度 90/100",
+                "主体保真度 35/100",
                 "莫奈",
                 "普尔维尔的低潮",
                 "刮刀",
@@ -660,13 +692,17 @@ class Studio(unittest.TestCase):
                 self.assertEqual(invalid.status_code, 400)
             request.assert_not_called()
             r = self.client.post(
-                "/api/illustrate", files=files, data={"style": "impasto"}
+                "/api/illustrate",
+                files=files,
+                data={"style": "impasto", "expression": 35, "fidelity": 95},
             )
             self.assertEqual((r.status_code, r.content == mock), (200, True))
             request.assert_awaited_once()
             kwargs = request.call_args.kwargs
             self.assertEqual(len(kwargs["files"]), 1)
             self.assertEqual(kwargs["files"][0][1][1], jpeg(sanitized(painting), 1536))
+            self.assertIn("转绘强度 35/100", kwargs["data"]["prompt"])
+            self.assertIn("主体保真度 95/100", kwargs["data"]["prompt"])
             self.assertIn("关键动作", kwargs["data"]["prompt"])
             self.assertIn("眼睛、瞳孔与高光", kwargs["data"]["prompt"])
             self.assertIn("禁止用不规则裁切", kwargs["data"]["prompt"])
@@ -681,12 +717,20 @@ class Studio(unittest.TestCase):
             r = self.client.post(
                 "/api/paint",
                 files=self.file,
-                data={"provider": "deepseek", "work_id": 0, "style": "retro"},
+                data={
+                    "provider": "deepseek",
+                    "work_id": 0,
+                    "style": "retro",
+                    "expression": 75,
+                    "fidelity": 90,
+                },
             )
             self.assertEqual(200, r.status_code)
             blocks = request.call_args.kwargs["json"]["messages"][0]["content"]
             self.assertEqual(len(blocks), 2)
             self.assertIn("复古未来", blocks[0]["text"])
+            self.assertIn("转绘强度 75/100", blocks[0]["text"])
+            self.assertIn("主体保真度 90/100", blocks[0]["text"])
             self.assertNotIn("第二张图", blocks[0]["text"])
 
     def test_deepseek_invalid_parameters_do_not_trigger_fallback(self):

@@ -989,6 +989,44 @@ small {
   align-items: center;
   color: var(--soft);
 }
+.brush-controls {
+  display: grid;
+  gap: 7px;
+  border-block: 1px solid var(--line);
+  padding-block: 14px;
+}
+.brush-controls strong {
+  font: 650 16px var(--serif);
+}
+.brush-controls label {
+  display: grid;
+  grid-template-columns: 5em minmax(60px, 1fr) 4.6em;
+  gap: 10px;
+}
+.brush-controls input {
+  width: 100%;
+  margin: 0;
+  height: 28px;
+  accent-color: var(--button);
+  cursor: pointer;
+}
+.brush-value {
+  font-size: 13px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.brush-value b {
+  display: inline-block;
+  min-width: 3ch;
+  font-weight: 550;
+  color: var(--accent);
+}
+.brush-controls small,
+.used small {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--soft);
+}
 .options {
   display: grid;
   gap: 14px;

@@ -10,6 +10,12 @@ export async function verifyPainting(browser, base, dir) {
   const click = (name) =>
     page.getByRole("button", { name, exact: true }).click();
   const errors = [];
+  const expression = page.getByRole("slider", { name: "转绘强度" });
+  const fidelity = page.getByRole("slider", { name: "主体保真度" });
+  const checkControls = (body) => {
+    assert.ok(body.includes(Buffer.from('name="expression"\r\n\r\n85\r\n')));
+    assert.ok(body.includes(Buffer.from('name="fidelity"\r\n\r\n90\r\n')));
+  };
   let edits = 0;
   let illustrations = 0;
   let blockPair = true;
@@ -40,6 +46,7 @@ export async function verifyPainting(browser, base, dir) {
     return route.fulfill({ status: 204 });
   });
   await page.route(/\/api\/(paint|paint-pair)$/, (route) => {
+    checkControls(route.request().postDataBuffer());
     const pair = route.request().url().endsWith("paint-pair");
     const body = route.request().postDataBuffer();
     assert.ok(body.includes(Buffer.from('name="style"\r\n\r\nimpasto\r\n')));
@@ -64,6 +71,7 @@ export async function verifyPainting(browser, base, dir) {
   // A stand-in with a white surround exercises paper removal without a paid request.
   await page.route("**/api/illustrate", async (route) => {
     const bytes = route.request().postDataBuffer();
+    checkControls(bytes);
     assert.ok(
       bytes.includes(readFileSync("public/samples/street-impasto.png")),
     );
@@ -179,8 +187,19 @@ export async function verifyPainting(browser, base, dir) {
     await page.locator(".controls .match").waitFor();
     await page.locator(".match").getByText("冬晨的蒙马特大道").waitFor();
     assert.equal(await oil.getAttribute("aria-pressed"), "true");
+    assert.equal(await expression.inputValue(), "60");
+    assert.equal(await fidelity.inputValue(), "75");
+    await expression.fill("0");
+    await fidelity.fill("100");
+    await click("恢复默认");
+    assert.equal(await expression.inputValue(), "60");
+    assert.equal(await fidelity.inputValue(), "75");
+    await expression.fill("85");
+    await fidelity.fill("90");
+    const kitRequest = page.waitForRequest("**/api/paint-kit");
     const kit = page.waitForEvent("download");
     await click("下载重绘素材");
+    checkControls((await kitRequest).postDataBuffer());
     const archive = await kit;
     assert.match(archive.suggestedFilename(), /\.zip$/);
     assert.ok(
@@ -225,6 +244,12 @@ export async function verifyPainting(browser, base, dir) {
       .getByText(/整幅重绘.*厚涂油画/)
       .waitFor();
     assert.equal(await oil.getAttribute("aria-pressed"), "true");
+    assert.equal(await expression.inputValue(), "85");
+    assert.equal(await fidelity.inputValue(), "90");
+    // Unsaved controls are for the next full redraw, never the current poster.
+    await expression.fill("15");
+    await page.getByText(/新参数将在重画时生效/).waitFor();
+    assert.deepEqual([edits, illustrations], [1, 0]);
     await click("用这幅画做海报");
     const edited = await posterPixels();
     assert.deepEqual(edited[0], local[0]);
@@ -254,6 +279,8 @@ export async function verifyPainting(browser, base, dir) {
     await click("示例 · 城市天际线");
     await page.locator(".controls .match").waitFor();
     await page.getByLabel("转绘模型").selectOption("local");
+    await expression.fill("85");
+    await fidelity.fill("90");
     await click("绘制本地习作");
     await page
       .locator(".used")

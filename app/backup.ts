@@ -42,7 +42,9 @@ const analysis = z.object({
     palette: palette.optional(),
   }),
 });
+const control = z.int().min(0).max(100);
 const painting = z.object({
+  controls: z.object({ expression: control, fidelity: control }).optional(),
   image: name,
   aligned: z.boolean().optional(),
   model: name,

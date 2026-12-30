@@ -1,7 +1,50 @@
-import { canvas } from "./studio";
+import { canvas, type PaintControls } from "./studio";
 import { patches } from "./drawing";
 
 const clamp = (x: number) => Math.min(1, Math.max(0, x));
+
+// Estimate the tangent of a whole group of forms. Doubling the gradient
+// angle lets opposing edges of a thin limb or roof vote for the same axis.
+export function brushFlow(model: HTMLCanvasElement, focus: [number, number]) {
+  const { width: w, height: h } = model;
+  const { cols, rows, lum, at } = patches(
+    model,
+    Math.max(1, Math.max(w, h) / 112),
+  );
+  const angle = new Float32Array(lum.length);
+  const coherence = new Float32Array(lum.length);
+  const detail = new Float32Array(lum.length);
+  for (let y = 0; y < rows; y++) {
+    for (let x = 0; x < cols; x++) {
+      let xx = 0,
+        yy = 0,
+        xy = 0;
+      for (let v = Math.max(1, y - 2); v <= Math.min(rows - 2, y + 2); v++) {
+        for (let u = Math.max(1, x - 2); u <= Math.min(cols - 2, x + 2); u++) {
+          const q = v * cols + u;
+          const gx = lum[q + 1] - lum[q - 1],
+            gy = lum[q + cols] - lum[q - cols];
+          const weight = 1 / (1 + (u - x) ** 2 + (v - y) ** 2);
+          xx += gx * gx * weight;
+          yy += gy * gy * weight;
+          xy += gx * gy * weight;
+        }
+      }
+      const i = y * cols + x;
+      angle[i] = Math.atan2(-2 * xy, yy - xx) * 0.5;
+      coherence[i] = Math.hypot(xx - yy, 2 * xy) / (xx + yy + 160);
+      // Strong isolated shapes can carry the subject even away from the focal point.
+      const radius =
+        ((x + 0.5) / cols - focus[0]) ** 2 + ((y + 0.5) / rows - focus[1]) ** 2;
+      detail[i] = clamp(
+        0.42 * Math.exp(-radius * 11) +
+          Math.sqrt(xx + yy) / 220 +
+          coherence[i] * 0.19,
+      );
+    }
+  }
+  return { at, angle, coherence, detail };
+}
 
 // Establish the large shapes before deciding how to paint them. Merge neighbours
 // by their region means, not just a single edge (which can swallow a gradient).
@@ -11,7 +54,11 @@ export function blockIn(
   style: string,
   face: boolean,
   architecture: boolean,
+  controls: PaintControls,
+  focus: [number, number],
 ) {
+  const emphasis = controls.expression / 100;
+  const fidelity = controls.fidelity / 100;
   const { width: w, height: h } = source;
   const flat = /^(abstract|bauhaus|modern|ukiyo|retro)$/.test(style);
   const longest = Math.max(w, h);
@@ -26,7 +73,7 @@ export function blockIn(
           : 228;
   const { data, cols, rows, lum } = patches(
     source,
-    Math.max(1, longest / side),
+    Math.max(1, longest / (side * (0.82 + fidelity * 0.62 - emphasis * 0.25))),
   );
   const n = cols * rows;
   const parent = Int32Array.from({ length: n }, (_, i) => i);
@@ -41,7 +88,9 @@ export function blockIn(
   }
   // Merge near-uniform areas first, then small stray marks. In portraits
   // isolated contrasts (irises, eye lights, etc.) carry disproportionate weight.
-  const limit = face ? 19 : architecture ? 15 : flat ? 23 : 21;
+  const limit =
+    (face ? 16 : architecture ? 14 : flat ? 22 : 20) *
+    (0.92 + emphasis * 0.54 - fidelity * 0.3);
   function union(i: number, j: number, step: number) {
     let a = root(i),
       b = root(j);
@@ -82,7 +131,7 @@ export function blockIn(
     const light = blocks.lum[p];
     const score =
       (light + Math.abs(light - (blocks.lum[p + blocks.cols] ?? light)) * 0.9) *
-      Math.exp(-((u - 0.5) ** 2 + (v - 0.5) ** 2) * (face ? 12 : 4));
+      Math.exp(-((u - focus[0]) ** 2 + (v - focus[1]) ** 2) * (face ? 12 : 4));
     if (score > best) {
       fx = u;
       fy = v;
@@ -96,7 +145,9 @@ export function blockIn(
     const q = root(p);
     const u = ((p % cols) + 0.5) / cols,
       v = (Math.floor(p / cols) + 0.5) / rows;
-    const local = face ? 0.48 : flat ? 0.13 : 0.16;
+    const local =
+      (face ? 0.48 : flat ? 0.13 : 0.16) *
+      (0.7 + 0.7 * fidelity - 0.38 * emphasis);
     const l = lum[p] / 255;
     const spot = Math.exp(
       -((u - fx) ** 2 * 4 + (v - fy + (u - fx) * 0.42) ** 2 * 2.7),
@@ -104,9 +155,11 @@ export function blockIn(
     for (let k = 0; k < 3; k++) {
       let c = rgb[q * 4 + k] * (1 - local) + data[p * 4 + k] * local;
       if (style === "baroque")
-        c = c * (0.52 + 0.69 * spot) + [21, 9, 3][k] * spot * l;
+        c =
+          c * (0.78 - 0.36 * emphasis + (0.46 + 0.33 * emphasis) * spot) +
+          [22, 11, 4][k] * spot * l;
       if (style === "renaissance" && !face) {
-        const distance = 0.54 * clamp(1 - v * 1.45);
+        const distance = (0.18 + 0.4 * emphasis) * clamp(1 - v * 1.45);
         c += ([157, 181, 186][k] - c) * distance;
       }
       if (style === "ink") {
@@ -118,7 +171,7 @@ export function blockIn(
                 0.42 - v * 0.72,
                 0.27 * Math.exp(-((v - 0.57) ** 2) / 0.007),
               ) * clamp(l * 2);
-        c += (255 - c) * air;
+        c += (255 - c) * air * (0.74 + 0.77 * emphasis);
       }
       image.data[4 * p + k] = c;
     }

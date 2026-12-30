@@ -44,6 +44,12 @@ export async function verifyDeepSeek(browser, base, dir) {
   });
   await page.route("**/api/paint", async (route) => {
     if (!field(route.request(), "deepseek")) return route.abort();
+    assert.ok(
+      route
+        .request()
+        .postDataBuffer()
+        .includes(Buffer.from('name="fidelity"\r\n\r\n80\r\n')),
+    );
     plans++;
     if (plans === 3)
       return route.fulfill({
@@ -85,6 +91,7 @@ export async function verifyDeepSeek(browser, base, dir) {
     await page.screenshot({ path: dir + "/deepseek-settings.png" });
     await click("完成");
     await click("示例 · 湖光山色");
+    await page.getByRole("slider", { name: "主体保真度" }).fill("80");
     await click("DeepSeek 指导习作");
     await page
       .locator(".used")

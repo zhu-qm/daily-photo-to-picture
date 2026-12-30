@@ -38,6 +38,7 @@ import {
   archive,
   clean,
   cloudProviders,
+  defaultControls,
   defaultFrame,
   download,
   languages,
@@ -86,6 +87,7 @@ export default function Studio() {
     [analysis, setAnalysis] = useState<Analysis>();
   const [subject, setSubject] = useState(""),
     [style, setStyle] = useState("auto");
+  const [controls, setControls] = useState(defaultControls);
   const [language, setLanguage] = useState("auto"),
     [frame, setFrame] = useState<Frame>(defaultFrame);
   const [poem, setPoem] = useState<Poem>(),
@@ -138,6 +140,11 @@ export default function Studio() {
     const c = settings[p].cost;
     return c?.[kind] > 0 ? "预计 " + c[kind] + " " + c.currency + "。" : "";
   }
+  const usedControls = painting?.controls ?? defaultControls;
+  const changedControls =
+    painting &&
+    (controls.expression !== usedControls.expression ||
+      controls.fidelity !== usedControls.fidelity);
   const currentPoem = poem?.id;
   const artStyle =
     painting?.style === "impasto" ? "impasto" : painting?.match.style || "";
@@ -292,11 +299,19 @@ export default function Studio() {
     if (paintMode || painting || !photo || !analysis || !result) return;
     let active = true;
     const m = result.match;
-    study(photo.file, m, undefined, drawingTags(analysis))
+    study(
+      photo.file,
+      m,
+      undefined,
+      drawingTags(analysis),
+      controls,
+      analysis.focus,
+    )
       .then((image) => {
         if (active)
           setPainting({
             image,
+            controls,
             aligned: true,
             match: m,
             work: workById(m.id),
@@ -310,7 +325,16 @@ export default function Studio() {
     return () => {
       active = false;
     };
-  }, [paintMode, painting, photo?.file, analysis, result, subject, style]);
+  }, [
+    paintMode,
+    painting,
+    photo?.file,
+    analysis,
+    result,
+    subject,
+    style,
+    controls,
+  ]);
   useEffect(() => {
     if (paintMode || !photo || !painting || illustration) return;
     let active = true;
@@ -375,6 +399,7 @@ export default function Studio() {
     setAnalysis(undefined);
     setError("");
     setStyle("auto");
+    setControls(defaultControls);
     setMenu(false);
   }
   function upload() {
@@ -386,6 +411,7 @@ export default function Studio() {
       const a = await read(blob, "local");
       const s = { id: uid(), draft: uid(), file: blob };
       setPhoto(s);
+      setControls(defaultControls);
       setAnalysis(a);
       setSubject(hint);
       setPainting(undefined);
@@ -431,6 +457,7 @@ export default function Studio() {
       const file = await retrieve(e);
       setPhoto({ id: e.source, file, draft: uid() });
       setPainting(e.paint);
+      setControls(e.paint?.controls ?? defaultControls);
       setAnalysis(e.analysis);
       setResult(undefined);
       setMode(e.mode);
@@ -549,11 +576,16 @@ export default function Studio() {
     if (!subject && !illustration?.cloud) setIllustration(undefined);
     return a;
   }
-  function materials(file: Blob, m: Match) {
+  function addControls(body: FormData, values: typeof controls) {
+    body.append("expression", String(values.expression));
+    body.append("fidelity", String(values.fidelity));
+  }
+  function materials(file: Blob, m: Match, values = controls) {
     const body = new FormData();
     body.append("file", file, "photo.jpg");
     body.append("work_id", String(m.id || 0));
     body.append("style", m.style);
+    addControls(body, values);
     return body;
   }
   function exportKit() {
@@ -580,7 +612,14 @@ export default function Studio() {
         if (image === "local") {
           working("正在铺色与刻画笔触");
           await new Promise((resolve) => setTimeout(resolve, 40));
-          blob = await study(photo.file, m, undefined, subjects);
+          blob = await study(
+            photo.file,
+            m,
+            undefined,
+            subjects,
+            controls,
+            a.focus,
+          );
         } else {
           working(
             (image === "deepseek"
@@ -597,7 +636,14 @@ export default function Studio() {
             guide = plan.guide;
             if (!guide) throw Error("缺少 DeepSeek 画法参数，已保留上一版。");
             working("正在按 DeepSeek 的建议在本地绘制");
-            blob = await study(photo.file, m, guide, subjects);
+            blob = await study(
+              photo.file,
+              m,
+              guide,
+              subjects,
+              controls,
+              a.focus,
+            );
             model = plan.model + " 指导 · 本地绘制";
           } else {
             blob = await response.blob();
@@ -606,6 +652,7 @@ export default function Studio() {
         }
         const art = {
           image: blob,
+          controls,
           aligned: image === "local" || image === "deepseek",
           match: m,
           work: ref,
@@ -642,6 +689,7 @@ export default function Studio() {
     body.append("file", source, "painting");
     if (reservation) body.append("reservation", reservation);
     body.append("style", artStyle);
+    addControls(body, usedControls);
     const response = await api("illustrate", body);
     return clearPaper(await response.blob());
   }
@@ -651,15 +699,20 @@ export default function Studio() {
     run("1 / 2 · 正在检查两次额度并重绘原照", async () => {
       let reservation: string | null = null;
       try {
-        const body = materials(photo.file, {
-          ...painting.match,
-          style: artStyle,
-        });
+        const body = materials(
+          photo.file,
+          {
+            ...painting.match,
+            style: artStyle,
+          },
+          usedControls,
+        );
         const response = await api("paint-pair", body);
         reservation = response.headers.get("X-Illustration-Reservation");
         const image = await response.blob();
         const art: Painting = {
           ...painting,
+          controls: usedControls,
           image,
           aligned: false,
           guide: undefined,
@@ -980,6 +1033,12 @@ export default function Studio() {
                       ? detail.author + "《" + detail.title + "》"
                       : "仅按流派转绘"}
                   </span>
+                  {painting.controls && (
+                    <small>
+                      转绘强度 {usedControls.expression} · 主体保真度{" "}
+                      {usedControls.fidelity}
+                    </small>
+                  )}
                   {detail && (
                     <button
                       onClick={() =>
@@ -1059,6 +1118,64 @@ export default function Studio() {
                       <p>{result.match.reason}</p>
                     ))}
                   {best && <p className="reason">{result?.match.reason}</p>}
+                  <div
+                    className="brush-controls"
+                    role="group"
+                    aria-label="画法调节"
+                  >
+                    <div className="title-row">
+                      <strong>画法调节</strong>
+                      <button
+                        className="small-link"
+                        onClick={() => setControls(defaultControls)}
+                        disabled={
+                          controls.expression === defaultControls.expression &&
+                          controls.fidelity === defaultControls.fidelity
+                        }
+                      >
+                        <RotateCcw size={13} />
+                        恢复默认
+                      </button>
+                    </div>
+                    {(["expression", "fidelity"] as const).map((key) => {
+                      const value = controls[key];
+                      const title =
+                        key === "expression" ? "转绘强度" : "主体保真度";
+                      const words =
+                        key === "expression"
+                          ? ["细腻", "鲜明", "写意"]
+                          : ["概括", "均衡", "精细"];
+                      const word = words[value < 35 ? 0 : value < 70 ? 1 : 2];
+                      return (
+                        <label key={key}>
+                          <span>{title}</span>
+                          <input
+                            type="range"
+                            min="0"
+                            max="100"
+                            step="5"
+                            value={value}
+                            aria-label={title}
+                            aria-valuetext={word + " " + value}
+                            onChange={(e) =>
+                              setControls({
+                                ...controls,
+                                [key]: Number(e.target.value),
+                              })
+                            }
+                          />
+                          <span className="brush-value">
+                            {word} <b>{value}</b>
+                          </span>
+                        </label>
+                      );
+                    })}
+                    <small>
+                      {changedControls
+                        ? "新参数将在重画时生效，当前作品和海报保持原样。"
+                        : "强度决定用笔和色块的变化，保真度控制轮廓与细节。"}
+                    </small>
+                  </div>
                   <label>
                     绘制方式
                     <SelectProvider

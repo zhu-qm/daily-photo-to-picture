@@ -139,8 +139,10 @@ try {
     ["street", "城市天际线"],
     ["cat", "猫"],
   ];
+  const testControls = process.argv.includes("--controls");
   const records = [];
   for (const [file, subject] of scenes) {
+    if (testControls && file !== "lake") continue;
     const matches = await page.evaluate(
       async ({ file, subject, styles, catalog }) => {
         const { api, clean } = window.modules["./studio"];
@@ -200,6 +202,65 @@ try {
         continue;
       const match = matches[i];
       assert.equal(match.style, id);
+      if (testControls) {
+        const checks = await page.evaluate(
+          async ({ subject, match }) => {
+            const { study } = window.modules["./pigment"];
+            const { scale, makeBlob } = window.modules["./studio"];
+            const base = await makeBlob(await scale(window.photo, 720));
+            const images = [];
+            const pixels = [];
+            // Hold one axis fixed for each comparison. Compare decoded RGB,
+            // not file size or the value of a slider in the DOM.
+            for (const [expression, fidelity] of [
+              [0, 75],
+              [100, 75],
+              [60, 0],
+              [60, 100],
+            ]) {
+              const out = await study(base, match, undefined, [subject], {
+                expression,
+                fidelity,
+              });
+              const c = await scale(out, 720);
+              images.push(c.toDataURL("image/jpeg", 0.95).split(",")[1]);
+              const g = c.getContext("2d");
+              pixels.push(g.getImageData(0, 0, c.width, c.height).data);
+            }
+            function difference(a, b) {
+              let sum = 0;
+              for (let i = 0; i < a.length; i++) sum += Math.abs(a[i] - b[i]);
+              return sum / (a.length * 0.75);
+            }
+            return {
+              images,
+              expression: difference(pixels[0], pixels[1]),
+              fidelity: difference(pixels[2], pixels[3]),
+            };
+          },
+          { subject, match },
+        );
+        for (const axis of ["expression", "fidelity"])
+          assert.ok(checks[axis] > 0.5, id + " ignored " + axis);
+        checks.images.forEach((src, idx) =>
+          writeFileSync(
+            dir + "/" + id + "-" + idx + ".jpg",
+            Buffer.from(src, "base64"),
+          ),
+        );
+        records.push({
+          id,
+          name,
+          expression: checks.expression,
+          fidelity: checks.fidelity,
+        });
+        console.log(
+          id,
+          checks.expression.toFixed(1),
+          checks.fidelity.toFixed(1),
+        );
+        continue;
+      }
       const pair = await page.evaluate(
         async ({ subject, match }) => {
           const { study } = window.modules["./pigment"];
@@ -270,7 +331,10 @@ try {
       console.log(file, id);
     }
   }
-  writeFileSync(dir + "/index.json", JSON.stringify(records, null, 2));
+  writeFileSync(
+    dir + (testControls ? "/controls.json" : "/index.json"),
+    JSON.stringify(records, null, 2),
+  );
 } finally {
   await browser.close();
 }

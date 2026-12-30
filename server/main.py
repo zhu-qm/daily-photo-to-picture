@@ -14,7 +14,7 @@ from uuid import uuid4
 from zipfile import ZipFile
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Form, HTTPException, Request
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
@@ -24,7 +24,9 @@ from . import providers
 from .catalog import ROOT, STYLES, catalog_db, compatible
 from .matching import SUBJECTS, WORDS, local_tags, match, sanitized, visual
 from .painting import (
+    DEFAULT_CONTROLS,
     MEDIA,
+    PaintControls,
     looks_like_pasted_illustration,
     looks_like_photo_copy,
     repaint_prompt,
@@ -277,11 +279,22 @@ def reference(work_id, style):
     return work
 
 
+def read_controls(
+    expression: Annotated[int, Form(ge=0, le=100)] = DEFAULT_CONTROLS.expression,
+    fidelity: Annotated[int, Form(ge=0, le=100)] = DEFAULT_CONTROLS.fidelity,
+):
+    return PaintControls(expression, fidelity)
+
+
+BrushSettings = Annotated[PaintControls, Depends(read_controls)]
+
+
 @app.post("/api/paint-kit")
 async def paint_kit(
     file: Annotated[bytes, File()],
     work_id: Annotated[int, Form()],
     style: Annotated[str, Form()],
+    controls: BrushSettings,
 ):
     """Export the same ordered, metadata-free inputs without calling either service."""
     work = reference(work_id, style)
@@ -291,7 +304,7 @@ async def paint_kit(
         kit.writestr("01-photo.jpg", images[0])
         if work:
             kit.writestr("02-reference.jpg", images[1])
-        kit.writestr("prompt.txt", repaint_prompt(work, style))
+        kit.writestr("prompt.txt", repaint_prompt(work, style, controls))
     return Response(buf.getvalue(), media_type="application/zip")
 
 
@@ -301,15 +314,16 @@ async def paint(
     provider: Annotated[Provider, Form()],
     work_id: Annotated[int, Form()],
     style: Annotated[str, Form()],
+    controls: BrushSettings,
 ):
     cfg = providers.selected(provider)
     work = reference(work_id, style)
     im = photo(file)
     counts(provider, "image")
     if provider == "deepseek":
-        guide = await providers.paint_guide(cfg, im, work, style)
+        guide = await providers.paint_guide(cfg, im, work, style, controls)
         return {"guide": guide, "model": cfg["image"]}
-    output = await providers.edit_openai(cfg, im, work, style)
+    output = await providers.edit_openai(cfg, im, work, style, controls)
     return checked_image(im, output)
 
 
@@ -318,6 +332,7 @@ async def start_pair(
     file: Annotated[bytes, File()],
     work_id: Annotated[int, Form()],
     style: Annotated[str, Form()],
+    controls: BrushSettings,
 ):
     cfg = providers.selected("openai")
     work = reference(work_id, style)
@@ -325,7 +340,7 @@ async def start_pair(
     reservation = uuid4().hex
     counts("openai", "image", reserve=reservation)
     try:
-        output = await providers.edit_openai(cfg, im, work, style)
+        output = await providers.edit_openai(cfg, im, work, style, controls)
         response = checked_image(im, output)
         response.headers["X-Illustration-Reservation"] = reservation
         return response
@@ -345,6 +360,7 @@ def cancel_illustration(reservation: Annotated[str, Form()]):
 async def illustrate(
     file: Annotated[bytes, File()],
     style: Annotated[str, Form()],
+    controls: BrushSettings,
     reservation: Annotated[str | None, Form()] = None,
 ):
     if style not in MEDIA:
@@ -352,7 +368,7 @@ async def illustrate(
     cfg = providers.selected("openai")
     painting = photo(file)
     counts("openai", "image", consume=reservation)
-    output = await providers.illustrate_openai(cfg, painting, style)
+    output = await providers.illustrate_openai(cfg, painting, style, controls)
     return checked_image(painting, output, illustration=True)
 
 

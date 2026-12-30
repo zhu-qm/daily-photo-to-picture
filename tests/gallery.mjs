@@ -141,6 +141,8 @@ export async function verifyGallery(browser, base, dir) {
     await count(first, 1);
     const draft = await save(first);
     await click(first, "艺术转绘");
+    await first.getByRole("slider", { name: "转绘强度" }).fill("95");
+    await first.getByRole("slider", { name: "主体保真度" }).fill("45");
     await click(first, "绘制本地习作");
     await click(first, "用这幅画做海报");
     await first.getByLabel("海报题字").fill("湖畔\nNo. 08");
@@ -167,6 +169,8 @@ export async function verifyGallery(browser, base, dir) {
     );
     assert.equal(manifest.works.length, 2);
     assert.equal(manifest.version, 1);
+    for (const work of manifest.works)
+      assert.deepEqual(work.paint.controls, { expression: 95, fidelity: 45 });
     await reader.close();
     await click(next, "我的画廊");
     await count(next, 0);

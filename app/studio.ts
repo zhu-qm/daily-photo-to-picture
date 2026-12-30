@@ -77,7 +77,10 @@ export type PaintGuide = {
   stroke: number;
   direction: "contour" | "horizontal" | "vertical" | "diagonal";
 };
+export type PaintControls = { expression: number; fidelity: number };
+export const defaultControls: PaintControls = { expression: 60, fidelity: 75 };
 export type Painting = {
+  controls?: PaintControls;
   image: Blob;
   aligned?: boolean;
   match: Match;

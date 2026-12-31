@@ -10,6 +10,7 @@ import {
 import { z } from "zod";
 import {
   defaultFrame,
+  feedbackKeys,
   galleryCopy,
   type Catalog,
   type Entry,
@@ -24,6 +25,7 @@ const maxManifest = 16 * 1024 * 1024;
 const types = { jpg: "image/jpeg", png: "image/png", webp: "image/webp" };
 const uuid = "[0-9a-f]{32}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}";
 const id = z.string().regex(new RegExp("^(" + uuid + ")$"));
+const entryId = z.string().regex(new RegExp("^(" + uuid + ")(~[0-9]+)?$"));
 const timestamp = z.int().positive().max(8640000000000000);
 const unit = z.number().min(0).max(1);
 const region = z
@@ -50,7 +52,18 @@ const control = z.int().min(0).max(100);
 const painting = z.object({
   focus: z.tuple([unit, unit]).optional(),
   region,
-  controls: z.object({ expression: control, fidelity: control }).optional(),
+  versionId: entryId.optional(),
+  controls: z
+    .object({
+      expression: control,
+      fidelity: control,
+      feedback: z
+        .array(z.enum(feedbackKeys))
+        .max(feedbackKeys.length)
+        .refine((keys) => new Set(keys).size === keys.length)
+        .optional(),
+    })
+    .optional(),
   image: name,
   aligned: z.boolean().optional(),
   model: name,
@@ -71,7 +84,7 @@ const painting = z.object({
     .optional(),
 });
 const savedEntry = z.object({
-  id: z.string().regex(new RegExp("^(" + uuid + ")(~[0-9]+)?$")),
+  id: entryId,
   source: id,
   time: timestamp,
   thumb: name,

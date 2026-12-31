@@ -66,6 +66,7 @@ function addControls(
   if (area) body.append("region", JSON.stringify(area));
   body.append("expression", String(values.expression));
   body.append("fidelity", String(values.fidelity));
+  for (const key of values.feedback ?? []) body.append("feedback", key);
 }
 
 export function materials(

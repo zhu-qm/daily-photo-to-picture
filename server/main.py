@@ -26,6 +26,7 @@ from .matching import SUBJECTS, WORDS, local_focus, local_tags, match, sanitized
 from .painting import (
     DEFAULT_CONTROLS,
     MEDIA,
+    Feedback,
     PaintControls,
     looks_like_pasted_illustration,
     looks_like_photo_copy,
@@ -335,6 +336,7 @@ def read_controls(
     expression: Annotated[int, Form(ge=0, le=100)] = DEFAULT_CONTROLS.expression,
     fidelity: Annotated[int, Form(ge=0, le=100)] = DEFAULT_CONTROLS.fidelity,
     region: Annotated[str | None, Form(max_length=128)] = None,
+    feedback: Annotated[list[Feedback] | None, Form(max_length=5)] = None,
 ):
     area = None
     if region is not None:
@@ -344,10 +346,27 @@ def read_controls(
             raise HTTPException(422, "主体选区需要四个 0 到 1 之间的坐标。")
         if area[0] >= area[2] or area[1] >= area[3]:
             raise HTTPException(422, "主体选区的宽度和高度必须大于零。")
-    return PaintControls(expression, fidelity, area)
+    if feedback and len(set(feedback)) != len(feedback):
+        raise HTTPException(422, "请勿重复选择同一个重绘问题。")
+    return PaintControls(expression, fidelity, area, tuple(feedback or ()))
 
 
 BrushSettings = Annotated[PaintControls, Depends(read_controls)]
+
+
+@app.post("/api/critique")
+async def critique(
+    file: Annotated[bytes, File()],
+    painting: Annotated[bytes, File()],
+    provider: Annotated[Provider, Form()],
+    work_id: Annotated[int, Form()],
+    style: Annotated[str, Form()],
+):
+    work = reference(work_id, style)
+    original, painted = photo(file), photo(painting)
+    cfg = providers.selected(provider)
+    counts(provider, "vision")
+    return await providers.critique(provider, cfg, original, painted, style, work)
 
 
 @app.post("/api/paint-kit")

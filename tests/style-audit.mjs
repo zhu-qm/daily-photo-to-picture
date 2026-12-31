@@ -4,7 +4,10 @@ import { chromium } from "playwright-core";
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import assert from "node:assert/strict";
 import ts from "typescript";
-const dir = process.env.AUDIT_DIR || ".cache/audit";
+const testFeedback = process.argv.includes("--feedback");
+const dir =
+  process.env.AUDIT_DIR ||
+  (testFeedback ? ".cache/feedback-audit" : ".cache/audit");
 const base = process.env.STUDIO_URL || "http://127.0.0.1:8766";
 const executablePath =
   process.env.CHROME_PATH ||
@@ -167,7 +170,7 @@ try {
     ["street", "城市天际线"],
     ["cat", "猫"],
   ];
-  const testControls = process.argv.includes("--controls");
+  const testControls = process.argv.includes("--controls") || testFeedback;
   const records = [];
   for (const [file, subject] of scenes) {
     if (testControls && file !== "lake") continue;
@@ -235,7 +238,7 @@ try {
       assert.equal(match.style, id);
       if (testControls) {
         const checks = await page.evaluate(
-          async ({ subject, match }) => {
+          async ({ subject, match, testFeedback }) => {
             const { study } = window.modules["./pigment"];
             const { scale, makeBlob } = window.modules["./studio"];
             const base = await makeBlob(await scale(window.photo, 720));
@@ -243,14 +246,21 @@ try {
             const pixels = [];
             // Hold one axis fixed for each comparison. Compare decoded RGB,
             // not file size or the value of a slider in the DOM.
-            for (const [expression, fidelity, region] of [
-              [0, 75],
-              [100, 75],
-              [60, 0],
-              [60, 100],
-              [60, 75],
-              [60, 75, [0.52, 0.64, 0.97, 0.99]],
-            ]) {
+            const { feedbackKeys } = window.modules["./studio"];
+            const cases = testFeedback
+              ? [
+                  [60, 75],
+                  ...feedbackKeys.map((key) => [60, 75, undefined, [key]]),
+                ]
+              : [
+                  [0, 75],
+                  [100, 75],
+                  [60, 0],
+                  [60, 100],
+                  [60, 75],
+                  [60, 75, [0.52, 0.64, 0.97, 0.99]],
+                ];
+            for (const [expression, fidelity, region, feedback] of cases) {
               const out = await study(
                 base,
                 match,
@@ -259,6 +269,7 @@ try {
                 {
                   expression,
                   fidelity,
+                  feedback,
                 },
                 window.sampleFocus,
                 region,
@@ -273,35 +284,37 @@ try {
               for (let i = 0; i < a.length; i++) sum += Math.abs(a[i] - b[i]);
               return sum / (a.length * 0.75);
             }
-            return {
-              images,
-              expression: difference(pixels[0], pixels[1]),
-              fidelity: difference(pixels[2], pixels[3]),
-              region: difference(pixels[4], pixels[5]),
-            };
+            const changes = testFeedback
+              ? Object.fromEntries(
+                  feedbackKeys.map((key, i) => [
+                    key,
+                    difference(pixels[0], pixels[i + 1]),
+                  ]),
+                )
+              : {
+                  expression: difference(pixels[0], pixels[1]),
+                  fidelity: difference(pixels[2], pixels[3]),
+                  region: difference(pixels[4], pixels[5]),
+                };
+            return { images, changes };
           },
-          { subject, match },
+          { subject, match, testFeedback },
         );
-        for (const axis of ["expression", "fidelity", "region"])
-          assert.ok(checks[axis] > 0.5, id + " ignored " + axis);
+        for (const [axis, difference] of Object.entries(checks.changes))
+          assert.ok(
+            difference > (testFeedback ? 0.05 : 0.5),
+            id + " ignored " + axis,
+          );
         checks.images.forEach((src, idx) =>
           writeFileSync(
             dir + "/" + id + "-" + idx + ".jpg",
             Buffer.from(src, "base64"),
           ),
         );
-        records.push({
-          id,
-          name,
-          expression: checks.expression,
-          fidelity: checks.fidelity,
-          region: checks.region,
-        });
+        records.push({ id, name, ...checks.changes });
         console.log(
           id,
-          checks.expression.toFixed(1),
-          checks.fidelity.toFixed(1),
-          checks.region.toFixed(1),
+          ...Object.values(checks.changes).map((v) => v.toFixed(2)),
         );
         continue;
       }
@@ -381,7 +394,12 @@ try {
     }
   }
   writeFileSync(
-    dir + (testControls ? "/controls.json" : "/index.json"),
+    dir +
+      (testFeedback
+        ? "/feedback.json"
+        : testControls
+          ? "/controls.json"
+          : "/index.json"),
     JSON.stringify(records, null, 2),
   );
 } finally {

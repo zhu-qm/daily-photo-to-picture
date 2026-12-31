@@ -67,6 +67,8 @@ export function blockIn(
   const fidelity = controls.fidelity / 100;
   const { width: w, height: h } = source;
   const flat = /^(abstract|bauhaus|modern|ukiyo|retro)$/.test(style);
+  const protect = controls.feedback?.includes("subject");
+  const simplify = controls.feedback?.includes("photo");
   const longest = Math.max(w, h);
   const side = face
     ? 580
@@ -79,7 +81,13 @@ export function blockIn(
           : 228;
   const { data, cols, rows, lum } = patches(
     source,
-    Math.max(1, longest / (side * (0.82 + fidelity * 0.62 - emphasis * 0.25))),
+    Math.max(
+      1,
+      longest /
+        (side *
+          (protect ? 1.16 : 1) *
+          (0.82 + fidelity * 0.62 - emphasis * 0.25)),
+    ),
   );
   const n = cols * rows;
   const priority = new Float32Array(n);
@@ -88,7 +96,8 @@ export function blockIn(
       v = (Math.floor(p / cols) + 0.5) / rows;
     priority[p] = region
       ? regionWeight(region, u, v)
-      : 0.45 * Math.exp(-((u - focus[0]) ** 2 + (v - focus[1]) ** 2) * 32);
+      : (protect ? 0.96 : 0.45) *
+        Math.exp(-((u - focus[0]) ** 2 + (v - focus[1]) ** 2) * 32);
   }
   const parent = Int32Array.from({ length: n }, (_, i) => i);
   const weight = new Uint32Array(n).fill(1);
@@ -120,7 +129,10 @@ export function blockIn(
         : weight[b] <= (face ? 2 : 3)
           ? limit * (face ? 1.3 : 1.8)
           : 0;
-    const threshold = t * (1 - 0.67 * Math.max(priority[i], priority[j]));
+    const attention = Math.max(priority[i], priority[j]);
+    // Suppress photographic clutter away from the focal point only.
+    const threshold =
+      t * (1 - 0.67 * attention) * (simplify ? 1 + 0.58 * (1 - attention) : 1);
     if (d >= threshold * threshold) return;
     const f = weight[b] / (weight[a] + weight[b]);
     for (let k = 0; k < 3; k++)
@@ -162,7 +174,8 @@ export function blockIn(
       v = (Math.floor(p / cols) + 0.5) / rows;
     const local =
       (face ? 0.48 : flat ? 0.13 : 0.16) *
-        (0.7 + 0.7 * fidelity - 0.38 * emphasis) +
+        (0.7 + 0.7 * fidelity - 0.38 * emphasis) *
+        (simplify ? 0.38 + 0.62 * priority[p] : 1) +
       0.2 * priority[p];
     const l = lum[p] / 255;
     const spot = Math.exp(

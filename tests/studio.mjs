@@ -1,4 +1,5 @@
 import { chromium } from "playwright-core";
+import { verifyFeedback } from "./feedback.mjs";
 import { verifyFocus } from "./focus.mjs";
 import { verifyGallery } from "./gallery.mjs";
 import { verifyDeepSeek } from "./deepseek.mjs";
@@ -421,6 +422,7 @@ try {
   await verifyPainting(browser, base, dir);
   await verifyGallery(browser, base, dir);
   await verifyFocus(browser, base, dir);
+  await verifyFeedback(browser, base, dir);
 } catch (e) {
   await page
     .screenshot({ path: dir + "/failed.png", fullPage: true })

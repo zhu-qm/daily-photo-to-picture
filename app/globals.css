@@ -967,6 +967,115 @@ small {
 .empty button {
   color: var(--accent);
 }
+.repaint {
+  display: grid;
+  gap: 12px;
+  padding: 18px 0 8px;
+  border-top: 1px solid var(--line);
+  font-size: 14px;
+}
+.repaint h3 {
+  font-size: 17px;
+}
+.issue-list,
+.review-action,
+.version-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.issue-list [aria-pressed] {
+  min-height: 36px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: 24px;
+  padding: 6px 12px;
+  gap: 4px;
+}
+.issue-list [aria-pressed="true"] {
+  background: var(--button);
+  color: var(--on);
+  border-color: var(--button);
+}
+.review-action,
+.version-tools {
+  justify-content: space-between;
+}
+.repaint p,
+.review-action {
+  font-size: 13px;
+  color: var(--soft);
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+.review-action span {
+  flex: 1 1 180px;
+}
+.repaint p button {
+  margin-left: 6px;
+  vertical-align: middle;
+}
+.critique {
+  padding: 12px 16px;
+  background: var(--wash);
+  border-radius: 10px;
+}
+.repaint .review-error {
+  color: var(--accent);
+}
+.critique p + p {
+  margin-top: 6px;
+}
+.version-tools select {
+  min-width: 0;
+  max-width: 100%;
+  width: auto;
+  flex: 1 1 220px;
+}
+.version-images {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.version-images figure {
+  margin: 0;
+  min-width: 0;
+}
+.version-images img {
+  width: 100%;
+  height: clamp(180px, 36vw, 48vh);
+  object-fit: contain;
+  background: var(--wash);
+  border-radius: 8px;
+}
+.version-images figcaption {
+  display: grid;
+  gap: 5px;
+  color: var(--soft);
+  line-height: 1.6;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  padding-top: 12px;
+}
+.version-images strong {
+  font-size: 15px;
+  color: var(--ink);
+}
+.repaint .dialog-body {
+  grid-template-columns: minmax(0, 1fr);
+}
+@media (max-width: 600px) {
+  .version-images {
+    gap: 10px;
+  }
+  .version-images img {
+    height: min(42vw, 36vh);
+  }
+  .version-images strong {
+    font-size: 13px;
+  }
+}
 .controls {
   background: var(--panel);
   border: 1px solid var(--line);
@@ -1463,6 +1572,7 @@ dialog::backdrop,
   pointer-events: none;
 }
 .toast {
+  pointer-events: none;
   position: fixed;
   bottom: 35px;
   left: 50%;

@@ -1,6 +1,7 @@
 """Shared art direction for image edits and the downloadable reference set."""
 
 from dataclasses import dataclass
+from typing import Literal
 
 from PIL import Image
 
@@ -91,11 +92,25 @@ COMPOSITION = {
 }
 
 
+Feedback = Literal["photo", "marks", "subject", "palette", "style"]
+
+# Only curated directions reach the drawing model, never the review's free text.
+REVISIONS: dict[Feedback, str] = {
+    "photo": "先以少数明暗大形重构空间，合并背景的碎纹和重复细节，用手绘概括替代镜头锐度。",
+    "marks": "强化所选媒材的落笔、转折和收笔，拉开主次笔触的尺度差。线描用轻重疏密，平面构成用明确的切面与留白。",
+    "subject": "动笔前校对主体外轮廓、比例和姿态，逐一复核五官、肢体、物件数量与遮挡。只在次要区域大胆变形。",
+    "palette": "先统一画面主调与冷暖关系，限制高饱和色的面积，仅在视觉中心保留点睛色。单色画统一墨色与明暗层次。",
+    "style": "加强指定流派的造型逻辑、空间组织和用笔节奏。有名画参考时，提炼其作者特有的疏密、虚实与设色方式。",
+}
+
+
 @dataclass(frozen=True)
 class PaintControls:
     expression: int = 60
     fidelity: int = 75
     region: tuple[float, float, float, float] | None = None
+
+    feedback: tuple[Feedback, ...] = ()
 
     def brief(self):
         marks = (
@@ -120,6 +135,12 @@ class PaintControls:
                 f"纵向 {top:.1%} 至 {bottom:.1%} 是用户指定的重点主体区域。"
                 "沿物象完整轮廓画到区域外，优先保留五官、姿态和细小物件，勿截断、裁图或画出选框。"
                 "坐标仅用于定位输入中的主体。"
+            )
+        if self.feedback:
+            priority += "\n本次重绘优先调整。" + "".join(
+                direction
+                for key, direction in REVISIONS.items()
+                if key in self.feedback
             )
         return (
             f"转绘强度 {self.expression}/100。{marks}"

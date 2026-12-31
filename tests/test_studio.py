@@ -18,6 +18,7 @@ from server.matching import jpeg, sanitized
 from server.painting import (
     COMPOSITION,
     MEDIA,
+    REVISIONS,
     canvas_size,
     illustration_prompt,
     looks_like_photo_copy,
@@ -672,6 +673,8 @@ class Studio(unittest.TestCase):
                     {"expression": -1},
                     {"fidelity": 101},
                     {"fidelity": "abc"},
+                    {"feedback": "unknown"},
+                    {"feedback": ["palette", "palette"]},
                     *(
                         {"region": value}
                         for value in (
@@ -693,6 +696,124 @@ class Studio(unittest.TestCase):
             draw.assert_not_awaited()
         self.assertEqual(main.counts("openai")["image"], 0)
 
+    def test_feedback_in_all_media_and_guide(self):
+        for style in MEDIA:
+            self.assertNotIn("本次重绘优先调整", repaint_prompt(None, style))
+            for issue, direction in REVISIONS.items():
+                controls = main.PaintControls(feedback=(issue,))
+                prompt = repaint_prompt(None, style, controls)
+                self.assertIn(direction, prompt)
+                self.assertEqual(sum(d in prompt for d in REVISIONS.values()), 1)
+                self.assertIn(MEDIA[style], prompt)
+        with patch(
+            "httpx.AsyncClient.post", return_value=chat_response(json.dumps(GUIDE))
+        ) as call:
+            response = self.client.post(
+                "/api/paint",
+                files=self.file,
+                data={
+                    "work_id": 0,
+                    "provider": "deepseek",
+                    "style": "pen",
+                    "feedback": ["marks", "subject"],
+                },
+            )
+        self.assertEqual(response.status_code, 200, response.text)
+        prompt = call.call_args.kwargs["json"]["messages"][0]["content"][0]["text"]
+        for key in ("marks", "subject"):
+            self.assertIn(REVISIONS[key], prompt)
+
+    def test_critique_uses_two_ordered_images_and_one_vision_call(self):
+        files = {
+            **self.file,
+            "painting": (
+                "street.png",
+                (ROOT / "public/samples/street-impasto.png").read_bytes(),
+                "image/png",
+            ),
+        }
+        review = {
+            "summary": "山脊轮廓清晰，但近岸的笔触过细。",
+            "issues": ["marks", "photo"],
+        }
+        for provider in ("openai", "deepseek"):
+            data = {"work_id": 125234, "style": "impasto", "provider": provider}
+            with patch(
+                "httpx.AsyncClient.post", return_value=chat_response(json.dumps(review))
+            ) as call:
+                r = self.client.post("/api/critique", files=files, data=data)
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual(r.json(), review)
+            call.assert_awaited_once()
+            self.assertTrue(call.call_args.args[0].endswith("/chat/completions"))
+            body = call.call_args.kwargs["json"]
+            self.assertEqual(body["model"], main.providers.selected(provider)["vision"])
+            prompt, before, after = body["messages"][0]["content"]
+            self.assertIn("莫奈", prompt["text"])
+            self.assertIn(MEDIA["impasto"], prompt["text"])
+            for sent, key in [(before, "file"), (after, "painting")]:
+                self.assertEqual(
+                    sent["image_url"]["url"],
+                    main.providers.encoded(jpeg(sanitized(files[key][1]), 768)),
+                )
+            self.assertEqual(main.counts(provider), {"vision": 1, "image": 0})
+
+    def test_critique_validation_and_precheck_before_dispatch(self):
+        files = {**self.file, "painting": self.file["file"]}
+        data = {"work_id": 0, "style": "pen", "provider": "openai"}
+        for images, params in (
+            ({**files, "painting": ("bad", b"bad")}, data),
+            (files, {**data, "style": "auto"}),
+            (files, {**data, "work_id": 125234}),
+            (files, {**data, "provider": "local"}),
+        ):
+            r = self.client.post("/api/critique", files=images, data=params)
+            self.assertIn(r.status_code, (400, 422))
+        with patch.dict(
+            "os.environ",
+            {
+                "OPENAI_DAILY_BUDGET": "0.01",
+                "OPENAI_VISION_ESTIMATE": "0.02",
+                "OPENAI_IMAGE_ESTIMATE": "0.04",
+            },
+        ):
+            r = self.client.post("/api/critique", files=files, data=data)
+            self.assertEqual(r.status_code, 429)
+        self.assertEqual(main.counts("openai")["vision"], 0)
+        with patch.object(main, "LIMIT", 1):
+            main.counts("openai", "image")
+            self.assertEqual(
+                self.client.post("/api/critique", files=files, data=data).status_code,
+                429,
+            )
+        self.assertEqual(main.counts("openai")["vision"], 0)
+
+    def test_malformed_review_is_not_retried_or_passed_to_paint(self):
+        files = {**self.file, "painting": self.file["file"]}
+        data = {"work_id": 0, "style": "ink", "provider": "deepseek"}
+        for summary, issues in [
+            (" ", []),
+            ("画面", ["other"]),
+            ("画面", ["marks", "marks"]),
+            ("画面", "photo"),
+            ("a" * 241, []),
+        ]:
+            with patch(
+                "server.providers.visual_json",
+                return_value={"summary": summary, "issues": issues},
+            ) as call:
+                r = self.client.post("/api/critique", files=files, data=data)
+            call.assert_awaited_once()
+            self.assertEqual(r.status_code, 502)
+        with patch(
+            "server.providers.visual_json",
+            return_value={"summary": "水墨留白得当。", "issues": []},
+        ):
+            r = self.client.post("/api/critique", files=files, data=data)
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(r.json()["issues"], [])
+        self.assertEqual(main.counts("deepseek"), {"vision": 6, "image": 0})
+
     def test_control_extremes_preserve_identity_and_require_repainting(self):
         for style in MEDIA:
             low = repaint_prompt(None, style, main.PaintControls(0, 0))
@@ -712,6 +833,7 @@ class Studio(unittest.TestCase):
             "expression": 90,
             "fidelity": 35,
             "region": "[0,0.12,0.55,1]",
+            "feedback": list(REVISIONS),
         }
         with patch.dict("os.environ", {}, clear=True):
             r = self.client.post("/api/paint-kit", files=self.file, data=data)
@@ -725,6 +847,7 @@ class Studio(unittest.TestCase):
             )
             prompt = kit.read("prompt.txt").decode()
             for marker in (
+                *REVISIONS.values(),
                 "转绘强度 90/100",
                 "主体保真度 35/100",
                 "横向 0.0% 至 55.0%",

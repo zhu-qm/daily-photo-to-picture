@@ -22,7 +22,7 @@ export function BrushControls({
         <strong>画法调节</strong>
         <button
           className="small-link"
-          onClick={() => setControls(defaultControls)}
+          onClick={() => setControls({ ...controls, ...defaultControls })}
           disabled={
             controls.expression === defaultControls.expression &&
             controls.fidelity === defaultControls.fidelity

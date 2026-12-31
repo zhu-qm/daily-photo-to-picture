@@ -47,6 +47,8 @@ type Drawing = {
   style: string;
   face: boolean;
   architecture: boolean;
+  harmonize: boolean;
+  stylize: boolean;
   expression: number;
   fidelity: number;
 };
@@ -222,10 +224,13 @@ export function penDrawing(opts: Drawing) {
     h = source.height;
   ctx.fillStyle = "#fcf8ea";
   ctx.fillRect(0, 0, w, h);
-  const tint = guide?.strength ?? 0.15;
+  const tint =
+    (guide?.strength ?? 0.15) *
+    (opts.harmonize ? 0.25 : 1) *
+    (opts.stylize ? 0.55 : 1);
   ctx.strokeStyle =
     "rgb(" +
-    [29, 30, 33]
+    (opts.harmonize ? [43, 38, 34] : [29, 30, 33])
       .map((n, k) => Math.round(n + (ramp[15][k] - n) * tint))
       .join(",") +
     ")";
@@ -235,7 +240,9 @@ export function penDrawing(opts: Drawing) {
     ? { contour: -0.94, diagonal: -0.78, horizontal: 0, vertical: Math.PI / 2 }[
         guide.direction
       ]
-    : -0.94;
+    : opts.stylize
+      ? -0.79
+      : -0.94;
   for (let pass = 0; pass < 2; pass++) {
     const step = Math.max(
       2.7,
@@ -435,7 +442,10 @@ export function printDrawing(opts: Drawing) {
     const level = Math.round((255 * i) / (colors.length - 1));
     const pigments = color.match(/[0-9a-f]{2}/gi)!.map((c, k) => {
       const v = parseInt(c, 16);
-      const tint = (guide?.strength ?? 0.16) * (1.36 - 0.76 * expression);
+      const tint =
+        (guide?.strength ?? 0.16) * (1.36 - 0.76 * expression) +
+        (opts.harmonize ? 0.21 : 0) +
+        (opts.stylize ? 0.11 : 0);
       return Math.round(v + (ramp[level][k] - v) * tint);
     });
     return "rgb(" + pigments.join(",") + ")";

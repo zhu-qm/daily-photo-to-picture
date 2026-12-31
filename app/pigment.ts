@@ -35,8 +35,18 @@ export async function study(
   region?: SubjectRegion,
 ) {
   const focus = focusOf(region, automatic);
-  const expression = controls.expression / 100;
-  const fidelity = controls.fidelity / 100;
+  // Derive the effective drawing settings anew for each render. Never move
+  // the user's sliders or accumulate adjustments over successive paintings.
+  const feedback = controls.feedback ?? [];
+  const stylize = feedback.includes("style");
+  const emphasize = feedback.includes("marks");
+  const harmonize = feedback.includes("palette");
+  const expression = stylize
+    ? 0.4 + (0.6 * controls.expression) / 100
+    : controls.expression / 100;
+  const fidelity = feedback.includes("subject")
+    ? 0.72 + (0.28 * controls.fidelity) / 100
+    : controls.fidelity / 100;
   const photoStudy = await scale(photo, 1600);
   const { width: w, height: h } = photoStudy,
     surface = canvas(w, h);
@@ -57,7 +67,9 @@ export async function study(
     style,
     face,
     architecture,
-    controls,
+    feedback.length
+      ? { ...controls, expression: expression * 100, fidelity: fidelity * 100 }
+      : controls,
     focus,
     region,
   );
@@ -74,7 +86,9 @@ export async function study(
     ctx,
     source,
     style,
-    size: Math.max(0.22, scaleFactor),
+    size: Math.max(0.22, scaleFactor) * (emphasize ? 1.22 : 1),
+    harmonize,
+    stylize,
     random,
     ramp,
     guide,
@@ -127,12 +141,14 @@ export async function study(
     const temperature =
       signed() *
       (style === "impression" ? 27 : oil ? 15 : ink ? 1 : 5) *
-      (0.46 + 0.9 * expression);
+      (0.46 + 0.9 * expression) *
+      (harmonize ? 0.35 : 1);
     const value = signed() * (oil ? 11 : fine ? 3 : 5);
     const tint =
       (guide?.strength ??
         (ink ? 0.025 : oil ? 0.16 : style === "renaissance" ? 0.16 : 0.21)) *
-      (0.5 + 0.82 * expression);
+        (0.5 + 0.82 * expression) +
+      (stylize ? (ink ? 0.018 : 0.11) : 0);
     const color = [];
     for (let k = 0; k < 3; k++) {
       const n = rgb[4 * p + k];
@@ -166,6 +182,8 @@ export async function study(
           c += expression * ((1 - z) * [-7, 0, -16][k] + z * [12, 5, -4][k]);
       }
       c += value + temperature * (1 - k);
+      // Constrain the pigment mixtures before laying a single mark.
+      if (harmonize) c += ((ink ? lum : ref[k]) - c) * (ink ? 0.14 : 0.23);
       color.push(clamp(c + (ref[k] - c) * tint, 255));
     }
     return color;
@@ -205,7 +223,7 @@ export async function study(
     const skew = signed() * (thick ? 0.43 : 0.22),
       dry = ink ? 0.39 : wash ? 0.05 : thick ? 0.075 : oil ? 0.14 : 0.06;
     // A drying wash leaves a pigment rim. Wet joins have a wider, softer fringe.
-    const wet = wash && width > 8 && random() < 0.76;
+    const wet = wash && width > 8 && random() < (emphasize ? 0.49 : 0.76);
     const ripple = wash ? random() * 6 : 0;
     const n = Math.min(255, Math.max(4, Math.ceil(width)));
     let prev = random();
@@ -301,6 +319,7 @@ export async function study(
       1.8,
       diameter *
         scaleFactor *
+        (emphasize && layer < 3 ? 1.27 : 1) *
         (face ? 0.78 : architecture || fine ? 0.84 : 1) *
         (layer < 3
           ? 0.8 + expression * 0.48

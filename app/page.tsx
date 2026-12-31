@@ -21,6 +21,7 @@ import {
   X,
 } from "lucide-react";
 import { BrushControls, FrameControls, Lettering } from "./controls";
+import { RepaintFeedback } from "./feedback";
 import { FocusControl } from "./focus";
 import { Brand, Home, StyleStrip } from "./home";
 import {
@@ -109,6 +110,17 @@ export default function Studio() {
     [poemInfo, setPoemInfo] = useState(false);
   const [result, setResult] = useState<Result>(),
     [painting, setPainting] = useState<Painting>();
+  const savedVersion = useRef<string | undefined>(undefined);
+  const [unsaved, setUnsaved] = useState<Painting>();
+  function replacePainting(next?: Painting, restored = false) {
+    setUnsaved(
+      next && !restored && painting?.versionId !== savedVersion.current
+        ? painting
+        : undefined,
+    );
+    savedVersion.current = restored ? next?.versionId : undefined;
+    setPainting(next);
+  }
   const [matchInfo, show] = useState<{ work: Artwork; reason?: string }>();
   const [dragging, drag] = useState(false),
     [busy, working] = useState(""),
@@ -334,6 +346,7 @@ export default function Studio() {
       .then((image) => {
         if (active)
           setPainting({
+            versionId: uid(),
             image,
             controls,
             region,
@@ -425,7 +438,7 @@ export default function Studio() {
     setGallery(false);
     setPhoto(undefined);
     setSavedPoster(undefined);
-    setPainting(undefined);
+    replacePainting();
     setIllustration(undefined);
     setCaption("");
     setPreview(undefined);
@@ -451,7 +464,7 @@ export default function Studio() {
       setPaintedRegion(undefined);
       setAnalysis(a);
       setSubject(hint);
-      setPainting(undefined);
+      replacePainting();
       setIllustration(undefined);
       setCaption("");
       setPreview(undefined);
@@ -493,7 +506,10 @@ export default function Studio() {
     await run("正在恢复作品", async () => {
       const file = await retrieve(e);
       setPhoto({ id: e.source, file, draft: uid() });
-      setPainting(e.paint);
+      replacePainting(
+        e.paint && { ...e.paint, versionId: e.paint.versionId ?? e.id },
+        true,
+      );
       setControls(e.paint?.controls ?? defaultControls);
       setRegion(
         e.paint?.aligned && e.illustration
@@ -593,6 +609,7 @@ export default function Studio() {
         },
         photo.file,
       );
+      if (pairStage !== "painting") savedVersion.current = art.versionId;
       setPhoto({ ...photo, draft: uid() });
       if (drawing) {
         setSavedPoster({
@@ -713,6 +730,7 @@ export default function Studio() {
           }
         }
         const art = {
+          versionId: uid(),
           image: blob,
           focus,
           controls,
@@ -726,7 +744,7 @@ export default function Studio() {
         };
         setIllustration(undefined);
         setPreview(undefined);
-        setPainting(art);
+        replacePainting(art);
         setPaintedRegion(undefined);
         setCompare(false);
         await save(art, { analysis: a });
@@ -770,6 +788,7 @@ export default function Studio() {
         const image = await response.blob();
         const art: Painting = {
           ...painting,
+          versionId: uid(),
           controls: usedControls,
           region,
           image,
@@ -794,7 +813,7 @@ export default function Studio() {
             cloud: true,
           };
           reservation = null;
-          setPainting(art);
+          replacePainting(art);
           setPaintedRegion(undefined);
           setStyle(art.style);
           setIllustration(drawing);
@@ -1115,6 +1134,29 @@ export default function Studio() {
                   )}
                 </div>
               )}
+              {paintMode && painting && (
+                <RepaintFeedback
+                  key={painting.versionId}
+                  source={photo.id}
+                  file={photo.file}
+                  art={painting}
+                  unsaved={unsaved}
+                  catalog={catalog}
+                  style={artStyle}
+                  selected={controls.feedback ?? []}
+                  change={(feedback) =>
+                    setControls({
+                      ...controls,
+                      feedback: feedback.length ? feedback : undefined,
+                    })
+                  }
+                  vision={vision}
+                  cost={quote(vision, "vision")}
+                  configure={() => setConfig(true)}
+                  run={run}
+                  refresh={() => reload().catch(fail)}
+                />
+              )}
             </div>
 
             <section
@@ -1191,7 +1233,11 @@ export default function Studio() {
                     compact
                     catalog={catalog}
                     selection={style}
-                    choose={setStyle}
+                    choose={(next) => {
+                      if (next !== style)
+                        setControls({ ...controls, feedback: undefined });
+                      setStyle(next);
+                    }}
                   />
                   {result &&
                     (best ? (
@@ -1232,6 +1278,7 @@ export default function Studio() {
                   <button
                     className="primary full"
                     disabled={!result}
+                    id="paint-submit"
                     onClick={paint}
                   >
                     <Sparkles size={18} />
@@ -1248,6 +1295,9 @@ export default function Studio() {
                           : "开始整幅重绘"}
                   </button>
                   <p className="usage">
+                    {!!controls.feedback?.length && (
+                      <>已选 {controls.feedback.length} 项重绘调整。</>
+                    )}
                     {visionPending &&
                       image !== "local" &&
                       "先检查分析与绘制的次数和预算。"}

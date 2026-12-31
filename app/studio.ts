@@ -98,9 +98,22 @@ export function regionWeight(region: SubjectRegion, x: number, y: number) {
   return 1 - f * f * (3 - 2 * f);
 }
 
-export type PaintControls = { expression: number; fidelity: number };
+export const feedbackKeys = [
+  "photo",
+  "marks",
+  "subject",
+  "palette",
+  "style",
+] as const;
+export type Feedback = (typeof feedbackKeys)[number];
+export type PaintControls = {
+  expression: number;
+  fidelity: number;
+  feedback?: Feedback[];
+};
 export const defaultControls: PaintControls = { expression: 60, fidelity: 75 };
 export type Painting = {
+  versionId?: string;
   focus?: [number, number];
   region?: SubjectRegion;
   controls?: PaintControls;
@@ -167,6 +180,24 @@ const db = () =>
 export async function historyList(): Promise<Entry[]> {
   const database = await db();
   return (await database.getAll("works")).sort((a, b) => b.time - a.time);
+}
+// A painting can have many poster layouts. Show the actual painting once.
+export async function paintVersions(source: string, current?: string) {
+  const entries: Entry[] = await (
+    await db()
+  ).getAllFromIndex("works", "bySource", source);
+  const seen = new Set([current]);
+  const versions: { id: string; time: number; art: Painting }[] = [];
+  // Use first appearance so a later poster save cannot move an old
+  // painting ahead of the most recent redraw.
+  for (const entry of entries.sort((a, b) => a.time - b.time)) {
+    if (!entry.paint) continue;
+    const id = entry.paint.versionId ?? entry.id;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    versions.push({ id, time: entry.time, art: entry.paint });
+  }
+  return versions.reverse();
 }
 export type GalleryCopy = {
   works: Entry[];

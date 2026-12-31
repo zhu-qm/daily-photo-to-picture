@@ -22,6 +22,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
+import { FocusControl } from "./focus";
 import { Brand, Home, StyleStrip } from "./home";
 import {
   Modal,
@@ -63,6 +64,7 @@ import type {
   Provider,
   Result,
   Settings,
+  SubjectRegion,
 } from "./studio";
 import { poster, linesOf, shortVerse } from "./render";
 import { illustrate, clearPaper } from "./vignette";
@@ -72,6 +74,11 @@ const themes = { ivory: "暖白画廊", pine: "松墨书房", pond: "印象派" 
 type Theme = keyof typeof themes;
 type Session = { id: string; file: Blob; draft: string };
 const localIllustrationVersion = 4;
+function sameRegion(a?: SubjectRegion, b?: SubjectRegion) {
+  return (
+    a === b || !!(a && b && a.every((v, i) => Math.abs(v - b[i]) < 0.00001))
+  );
+}
 
 export default function Studio() {
   const [catalog, setCatalog] = useState<Catalog>();
@@ -88,6 +95,10 @@ export default function Studio() {
   const [subject, setSubject] = useState(""),
     [style, setStyle] = useState("auto");
   const [controls, setControls] = useState(defaultControls);
+  const [region, setRegion] = useState<SubjectRegion>();
+  // A remote painting may recompose the photo. Let its illustration use
+  // independent coordinates without moving the focus in the original.
+  const [paintedRegion, setPaintedRegion] = useState<SubjectRegion>();
   const [language, setLanguage] = useState("auto"),
     [frame, setFrame] = useState<Frame>(defaultFrame);
   const [poem, setPoem] = useState<Poem>(),
@@ -126,6 +137,19 @@ export default function Studio() {
   const previousSelection = useRef(""),
     recommendNumber = useRef(0);
   const paintMode = mode === "paint";
+  const separate = !!painting && !painting.aligned;
+  const illustrationRegion = separate ? paintedRegion : region;
+  const onArtwork = !paintMode && separate;
+  const focusImage = onArtwork ? paintURL : originalURL;
+  function changeRegion(next?: SubjectRegion) {
+    if (sameRegion(next, onArtwork ? paintedRegion : region)) return;
+    if (onArtwork) setPaintedRegion(next);
+    else setRegion(next);
+    if ((!separate || onArtwork) && !illustration?.cloud) {
+      setIllustration(undefined);
+      setPreview(undefined);
+    }
+  }
   const workById = (id?: number | null) =>
     catalog?.works.find((w) => w.id === id);
   const best = workById(result?.match.id);
@@ -306,12 +330,14 @@ export default function Studio() {
       drawingTags(analysis),
       controls,
       analysis.focus,
+      region,
     )
       .then((image) => {
         if (active)
           setPainting({
             image,
             controls,
+            region,
             aligned: true,
             match: m,
             work: workById(m.id),
@@ -334,6 +360,7 @@ export default function Studio() {
     subject,
     style,
     controls,
+    region,
   ]);
   useEffect(() => {
     if (paintMode || !photo || !painting || illustration) return;
@@ -344,10 +371,15 @@ export default function Studio() {
       drawingTags(analysis),
       analysis?.focus || [0.5, 0.5],
       painting.aligned ? photo.file : undefined,
+      illustrationRegion,
     )
       .then((image) => {
         if (active)
-          setIllustration({ image, version: localIllustrationVersion });
+          setIllustration({
+            image,
+            region: illustrationRegion,
+            version: localIllustrationVersion,
+          });
       })
       .catch((e) => {
         if (active) fail(e);
@@ -363,6 +395,7 @@ export default function Studio() {
     analysis,
     artStyle,
     subject,
+    illustrationRegion,
   ]);
 
   useEffect(() => {
@@ -400,6 +433,8 @@ export default function Studio() {
     setError("");
     setStyle("auto");
     setControls(defaultControls);
+    setRegion(undefined);
+    setPaintedRegion(undefined);
     setMenu(false);
   }
   function upload() {
@@ -412,6 +447,8 @@ export default function Studio() {
       const s = { id: uid(), draft: uid(), file: blob };
       setPhoto(s);
       setControls(defaultControls);
+      setRegion(undefined);
+      setPaintedRegion(undefined);
       setAnalysis(a);
       setSubject(hint);
       setPainting(undefined);
@@ -458,6 +495,14 @@ export default function Studio() {
       setPhoto({ id: e.source, file, draft: uid() });
       setPainting(e.paint);
       setControls(e.paint?.controls ?? defaultControls);
+      setRegion(
+        e.paint?.aligned && e.illustration
+          ? e.illustration.region
+          : e.paint?.region,
+      );
+      setPaintedRegion(
+        e.illustration ? e.illustration.region : e.paint?.region,
+      );
       setAnalysis(e.analysis);
       setResult(undefined);
       setMode(e.mode);
@@ -576,7 +621,12 @@ export default function Studio() {
     if (!subject && !illustration?.cloud) setIllustration(undefined);
     return a;
   }
-  function addControls(body: FormData, values: typeof controls) {
+  function addControls(
+    body: FormData,
+    values: typeof controls,
+    area?: SubjectRegion,
+  ) {
+    if (area) body.append("region", JSON.stringify(area));
     body.append("expression", String(values.expression));
     body.append("fidelity", String(values.fidelity));
   }
@@ -585,7 +635,7 @@ export default function Studio() {
     body.append("file", file, "photo.jpg");
     body.append("work_id", String(m.id || 0));
     body.append("style", m.style);
-    addControls(body, values);
+    addControls(body, values, region);
     return body;
   }
   function exportKit() {
@@ -619,6 +669,7 @@ export default function Studio() {
             subjects,
             controls,
             a.focus,
+            region,
           );
         } else {
           working(
@@ -643,6 +694,7 @@ export default function Studio() {
               subjects,
               controls,
               a.focus,
+              region,
             );
             model = plan.model + " 指导 · 本地绘制";
           } else {
@@ -653,6 +705,7 @@ export default function Studio() {
         const art = {
           image: blob,
           controls,
+          region,
           aligned: image === "local" || image === "deepseek",
           match: m,
           work: ref,
@@ -663,6 +716,7 @@ export default function Studio() {
         setIllustration(undefined);
         setPreview(undefined);
         setPainting(art);
+        setPaintedRegion(region);
         setCompare(false);
         await save(art, { analysis: a });
       } finally {
@@ -689,7 +743,7 @@ export default function Studio() {
     body.append("file", source, "painting");
     if (reservation) body.append("reservation", reservation);
     body.append("style", artStyle);
-    addControls(body, usedControls);
+    addControls(body, usedControls, illustrationRegion);
     const response = await api("illustrate", body);
     return clearPaper(await response.blob());
   }
@@ -713,6 +767,7 @@ export default function Studio() {
         const art: Painting = {
           ...painting,
           controls: usedControls,
+          region,
           image,
           aligned: false,
           guide: undefined,
@@ -727,10 +782,12 @@ export default function Studio() {
         try {
           const drawing = {
             image: await drawIllustration(image, reservation),
+            region,
             cloud: true,
           };
           reservation = null;
           setPainting(art);
+          setPaintedRegion(region);
           setStyle(art.style);
           setIllustration(drawing);
           await save(art, { drawing, pairStage: "poster" });
@@ -756,7 +813,7 @@ export default function Studio() {
     run("正在从转绘作品重新提炼主体", async () => {
       try {
         const image = await drawIllustration(painting.image);
-        const drawing = { image, cloud: true };
+        const drawing = { image, region: illustrationRegion, cloud: true };
         setIllustration(drawing);
         await save(painting, { drawing });
       } finally {
@@ -1088,6 +1145,34 @@ export default function Studio() {
                   ))}
                 </select>
               </label>
+              {focusImage && (
+                <FocusControl
+                  src={focusImage}
+                  automatic={analysis?.focus ?? [0.5, 0.5]}
+                  painting={onArtwork}
+                  region={onArtwork ? paintedRegion : region}
+                  apply={changeRegion}
+                  hint={
+                    paintMode
+                      ? "下次转绘时优先刻画选区内的细节。"
+                      : illustration?.cloud
+                        ? "保留当前云端插画，重新画插画或恢复本地插画时生效。"
+                        : "立即从画作重新提炼本地插画，保留上半幅照片。"
+                  }
+                />
+              )}
+              {paintMode &&
+                painting &&
+                !sameRegion(painting.region, region) && (
+                  <p className="reason">主体已调整，重画后生效。</p>
+                )}
+              {!paintMode &&
+                illustration?.cloud &&
+                !sameRegion(illustration.region, illustrationRegion) && (
+                  <p className="reason">
+                    已保留云端插画。重画插画或恢复本地插画时使用新选区。
+                  </p>
+                )}
               {paintMode ? (
                 <>
                   <StyleStrip
@@ -1322,29 +1407,34 @@ export default function Studio() {
                       </small>
                     </div>
                   )}
-                  {settings.openai.ready && painting && (
-                    <div className="refine">
-                      <button
-                        className="small-link"
-                        disabled={captionError}
-                        onClick={refine}
-                      >
-                        <Sparkles size={15} />用 OpenAI 重新画插画
-                      </button>
-                      {illustration?.cloud && (
-                        <button
-                          className="small-link"
-                          onClick={() => setIllustration(undefined)}
-                        >
-                          恢复本地插画
-                        </button>
-                      )}
-                      <small>
-                        仅发送转绘作品，计费 1 次。成功后自动保存海报。
-                        {quote("openai", "image")}
-                      </small>
-                    </div>
-                  )}
+                  {painting &&
+                    (settings.openai.ready || illustration?.cloud) && (
+                      <div className="refine">
+                        {settings.openai.ready && (
+                          <>
+                            <button
+                              className="small-link"
+                              disabled={captionError}
+                              onClick={refine}
+                            >
+                              <Sparkles size={15} />用 OpenAI 重新画插画
+                            </button>
+                            <small>
+                              仅发送转绘作品，计费 1 次。成功后自动保存海报。
+                              {quote("openai", "image")}
+                            </small>
+                          </>
+                        )}
+                        {illustration?.cloud && (
+                          <button
+                            className="small-link"
+                            onClick={() => setIllustration(undefined)}
+                          >
+                            恢复本地插画
+                          </button>
+                        )}
+                      </div>
+                    )}
                   <div className="lettering">
                     <div className="title-row">
                       <label htmlFor="caption">海报题字</label>

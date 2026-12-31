@@ -1,4 +1,9 @@
-import { canvas, type PaintGuide } from "./studio";
+import {
+  canvas,
+  regionWeight,
+  type SubjectRegion,
+  type PaintGuide,
+} from "./studio";
 const clamp = (x: number, high = 1) => Math.max(0, Math.min(high, x));
 
 // A stroke samples a patch of the subject. The output starts on fresh ground
@@ -32,6 +37,7 @@ export function patches(source: HTMLCanvasElement, diameter: number) {
 }
 
 type Drawing = {
+  region?: SubjectRegion;
   ctx: CanvasRenderingContext2D;
   source: HTMLCanvasElement;
   size: number;
@@ -180,6 +186,34 @@ function keyLines(opts: Drawing) {
   ctx.globalAlpha = 1;
 }
 
+// Re-ink small shapes lost to hatching or broad printing plates. Use the
+// same ink as the current medium, so the extra detail stays part of the drawing.
+function detailLines({ region, source, ctx, size }: Drawing) {
+  if (!region) return;
+  const field = patches(source, Math.max(1.5, size * 2.8));
+  ctx.save();
+  ctx.lineJoin = ctx.lineCap = "round";
+  ctx.lineWidth = Math.max(0.8, size * 1.55);
+  for (const level of [62, 115, 173]) {
+    contours(field, level, (line) => {
+      if (line.length < 4 || line.length > 85) return;
+      const [x, y] = line[Math.floor(line.length / 2)];
+      const priority = regionWeight(
+        region,
+        x / source.width,
+        y / source.height,
+      );
+      if (!priority) return;
+      ctx.globalAlpha = priority * (level < 120 ? 0.74 : 0.4);
+      ctx.beginPath();
+      ctx.moveTo(line[0][0], line[0][1]);
+      for (const [px, py] of line.slice(1)) ctx.lineTo(px, py);
+      ctx.stroke();
+    });
+  }
+  ctx.restore();
+}
+
 // Steel nib. Let untouched paper supply all highlights. Clusters of parallel
 // curved marks turn with the local planes; a second pass crosses only shadows.
 export function penDrawing(opts: Drawing) {
@@ -259,6 +293,7 @@ export function penDrawing(opts: Drawing) {
       }
   }
   keyLines(opts);
+  detailLines(opts);
 }
 
 // Keep only turns with enough displacement to change the silhouette.
@@ -505,4 +540,6 @@ export function printDrawing(opts: Drawing) {
     }
     ctx.globalAlpha = 1;
   }
+  ctx.strokeStyle = palette[0];
+  detailLines(opts);
 }

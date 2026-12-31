@@ -59,11 +59,12 @@ try {
   const coverage = await page.evaluate(async () => {
     const { illustrate } = window.modules["./vignette"];
     const results = [];
-    for (const [x, y, r] of [
+    for (const [x, y, r, weak] of [
       [130, 144, 40],
       [590, 144, 40],
       [55, 44, 19],
       [662, 43, 13],
+      [132, 95, 35, true],
     ]) {
       const canvas = document.createElement("canvas");
       canvas.width = 720;
@@ -78,16 +79,33 @@ try {
       g.arc(x, y, r, 0, 2 * Math.PI);
       g.fill();
       const input = await new Promise((ok) => canvas.toBlob(ok));
-      for (const focus of [
-        [0.5, 0.5],
-        [x / 720, y / 480],
+      // In this extra scene the painting has a red mark to measure, but
+      // its registered photo has almost no contrast against the sky.
+      let outline = input;
+      if (weak) {
+        g.fillStyle = "#83beff";
+        g.fillRect(0, 0, 720, 300);
+        g.fillStyle = "#74aff0";
+        g.fill();
+        outline = await new Promise((ok) => canvas.toBlob(ok));
+      }
+      for (const [focus, region] of [
+        [[0.5, 0.5]],
+        [[x / 720, y / 480]],
+        [
+          [0.5, 0.5],
+          weak
+            ? [0.04, 0.02, 0.33, 0.38]
+            : [(x - r) / 720, (y - r) / 480, (x + r) / 720, (y + r) / 480],
+        ],
       ]) {
         const result = await illustrate(
           input,
           "watercolor",
           ["自然风光"],
           focus,
-          input,
+          outline,
+          region,
         );
         const im = await createImageBitmap(result);
         const out = document.createElement("canvas");
@@ -108,6 +126,8 @@ try {
           x,
           y,
           focus,
+          region,
+          weak,
           visible: red / (Math.PI * r * r),
           opaqueSky: sky / (720 * 300),
         });
@@ -116,9 +136,12 @@ try {
     return results;
   });
   for (const sample of coverage) {
-    assert.ok(sample.visible > 0.7, JSON.stringify(sample));
+    if (!sample.weak || sample.region)
+      assert.ok(sample.visible > 0.7, JSON.stringify(sample));
     assert.ok(sample.opaqueSky < 0.05, JSON.stringify(sample));
   }
+  const weak = coverage.filter((s) => s.weak);
+  assert.ok(weak[2].visible > weak[1].visible + 0.3, JSON.stringify(weak));
   console.log(
     "Off-centre motifs retained",
     coverage.map((x) => Math.round(x.visible * 100) + "%").join(" "),
@@ -153,7 +176,10 @@ try {
         const body = new FormData();
         body.append("file", photo, "sample.jpg");
         body.append("provider", "local");
-        const { features, tags } = await (await api("analyze", body)).json();
+        const { features, tags, focus } = await (
+          await api("analyze", body)
+        ).json();
+        window.sampleFocus = focus;
         return Promise.all(
           styles.map(async ({ id }) => {
             // Two movements are only available via automatic matching. Force a
@@ -212,16 +238,26 @@ try {
             const pixels = [];
             // Hold one axis fixed for each comparison. Compare decoded RGB,
             // not file size or the value of a slider in the DOM.
-            for (const [expression, fidelity] of [
+            for (const [expression, fidelity, region] of [
               [0, 75],
               [100, 75],
               [60, 0],
               [60, 100],
+              [60, 75],
+              [60, 75, [0.52, 0.64, 0.97, 0.99]],
             ]) {
-              const out = await study(base, match, undefined, [subject], {
-                expression,
-                fidelity,
-              });
+              const out = await study(
+                base,
+                match,
+                undefined,
+                [subject],
+                {
+                  expression,
+                  fidelity,
+                },
+                window.sampleFocus,
+                region,
+              );
               const c = await scale(out, 720);
               images.push(c.toDataURL("image/jpeg", 0.95).split(",")[1]);
               const g = c.getContext("2d");
@@ -236,11 +272,12 @@ try {
               images,
               expression: difference(pixels[0], pixels[1]),
               fidelity: difference(pixels[2], pixels[3]),
+              region: difference(pixels[4], pixels[5]),
             };
           },
           { subject, match },
         );
-        for (const axis of ["expression", "fidelity"])
+        for (const axis of ["expression", "fidelity", "region"])
           assert.ok(checks[axis] > 0.5, id + " ignored " + axis);
         checks.images.forEach((src, idx) =>
           writeFileSync(
@@ -253,11 +290,13 @@ try {
           name,
           expression: checks.expression,
           fidelity: checks.fidelity,
+          region: checks.region,
         });
         console.log(
           id,
           checks.expression.toFixed(1),
           checks.fidelity.toFixed(1),
+          checks.region.toFixed(1),
         );
         continue;
       }
@@ -265,14 +304,19 @@ try {
         async ({ subject, match }) => {
           const { study } = window.modules["./pigment"];
           const { illustrate } = window.modules["./vignette"];
-          const painting = await study(window.photo, match, undefined, [
-            subject,
-          ]);
+          const painting = await study(
+            window.photo,
+            match,
+            undefined,
+            [subject],
+            undefined,
+            window.sampleFocus,
+          );
           const drawing = await illustrate(
             painting,
             match.style,
             [subject],
-            [0.5, 0.5],
+            window.sampleFocus,
             window.photo,
           );
           // A valid PNG can still be an empty or collapsed drawing. Check the

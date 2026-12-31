@@ -15,6 +15,16 @@ export async function verifyPainting(browser, base, dir) {
   const checkControls = (body) => {
     assert.ok(body.includes(Buffer.from('name="expression"\r\n\r\n85\r\n')));
     assert.ok(body.includes(Buffer.from('name="fidelity"\r\n\r\n90\r\n')));
+    const coordinates = body
+      .toString("latin1")
+      .match(/name="region"\r\n\r\n(\[.*?\])/);
+    assert.ok(coordinates);
+    const area = JSON.parse(coordinates[1]);
+    assert.ok(
+      area.every(
+        (value, i) => Math.abs(value - [0.375, 0.375, 0.625, 0.625][i]) < 0.01,
+      ),
+    );
   };
   let edits = 0;
   let illustrations = 0;
@@ -196,6 +206,9 @@ export async function verifyPainting(browser, base, dir) {
     assert.equal(await fidelity.inputValue(), "75");
     await expression.fill("85");
     await fidelity.fill("90");
+    await click("调整主体");
+    await page.locator(".focus-image").click();
+    await click("应用选区");
     const kitRequest = page.waitForRequest("**/api/paint-kit");
     const kit = page.waitForEvent("download");
     await click("下载重绘素材");
@@ -263,6 +276,18 @@ export async function verifyPainting(browser, base, dir) {
     assert.deepEqual(refined[0], local[0]);
     assert.notDeepEqual(refined[1], lettered[1]);
     await reopenPoster("No. 17", refined, false);
+    await click("调整主体");
+    await page.locator(".focus-image img[alt='转绘作品']").waitFor();
+    await page.locator(".focus-box").waitFor();
+    await click("恢复自动");
+    await click("应用选区");
+    await page.getByText(/已保留云端插画/).waitFor();
+    assert.deepEqual(await posterPixels(), refined);
+    assert.deepEqual([edits, illustrations], [1, 1]);
+    // Reopen the exact saved coordinates. A second tap in a differently
+    // sized viewport would pick a subtly different point.
+    await reopenPoster("No. 17", refined, false);
+    assert.match(await page.locator(".focus-control").innerText(), /手动/);
     await click("用 OpenAI 重新画插画");
     await page
       .locator(".error")
@@ -281,6 +306,9 @@ export async function verifyPainting(browser, base, dir) {
     await page.getByLabel("转绘模型").selectOption("local");
     await expression.fill("85");
     await fidelity.fill("90");
+    await click("调整主体");
+    await page.locator(".focus-image").click();
+    await click("应用选区");
     await click("绘制本地习作");
     await page
       .locator(".used")

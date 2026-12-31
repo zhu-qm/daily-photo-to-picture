@@ -1,4 +1,5 @@
 import { chromium } from "playwright-core";
+import { verifyFocus } from "./focus.mjs";
 import { verifyGallery } from "./gallery.mjs";
 import { verifyDeepSeek } from "./deepseek.mjs";
 import { verifyPainting } from "./painting.mjs";
@@ -208,9 +209,11 @@ try {
     steps: 5,
   });
   await page.mouse.up();
-  await page.waitForTimeout(430);
+  // Wait for the actual render after dragging, including on a slow machine.
+  await ready();
   const snapshot = () =>
     page.locator(".poster-preview img").evaluate(async (img) => {
+      await img.decode();
       const bytes = await (await fetch(img.src)).arrayBuffer();
       return Array.from(
         new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
@@ -417,6 +420,7 @@ try {
   await verifyDeepSeek(browser, base, dir);
   await verifyPainting(browser, base, dir);
   await verifyGallery(browser, base, dir);
+  await verifyFocus(browser, base, dir);
 } catch (e) {
   await page
     .screenshot({ path: dir + "/failed.png", fullPage: true })

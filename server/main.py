@@ -18,11 +18,11 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from . import providers
 from .catalog import ROOT, STYLES, catalog_db, compatible
-from .matching import SUBJECTS, WORDS, local_tags, match, sanitized, visual
+from .matching import SUBJECTS, WORDS, local_focus, local_tags, match, sanitized, visual
 from .painting import (
     DEFAULT_CONTROLS,
     MEDIA,
@@ -220,7 +220,7 @@ async def analyze(
 ):
     im = photo(file)
     v = visual(im)
-    tags, focus = [], [0.5, 0.5]
+    tags, focus = [], None
     model = "本地光色与构图"
     if provider != "local":
         cfg = providers.selected(provider)
@@ -230,7 +230,7 @@ async def analyze(
     return {
         "features": v,
         "tags": list(dict.fromkeys(tags + local_tags(v))),
-        "focus": focus,
+        "focus": focus or local_focus(im),
         "model": model,
         "provider": provider,
     }
@@ -279,11 +279,24 @@ def reference(work_id, style):
     return work
 
 
+Unit = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
+region_adapter = TypeAdapter(tuple[Unit, Unit, Unit, Unit])
+
+
 def read_controls(
     expression: Annotated[int, Form(ge=0, le=100)] = DEFAULT_CONTROLS.expression,
     fidelity: Annotated[int, Form(ge=0, le=100)] = DEFAULT_CONTROLS.fidelity,
+    region: Annotated[str | None, Form(max_length=128)] = None,
 ):
-    return PaintControls(expression, fidelity)
+    area = None
+    if region is not None:
+        try:
+            area = region_adapter.validate_json(region, strict=True)
+        except ValidationError:
+            raise HTTPException(422, "主体选区需要四个 0 到 1 之间的坐标。")
+        if area[0] >= area[2] or area[1] >= area[3]:
+            raise HTTPException(422, "主体选区的宽度和高度必须大于零。")
+    return PaintControls(expression, fidelity, area)
 
 
 BrushSettings = Annotated[PaintControls, Depends(read_controls)]

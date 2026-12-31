@@ -1,5 +1,5 @@
 import { plates, patches } from "./drawing";
-import { canvas, makeBlob } from "./studio";
+import { canvas, makeBlob, focusOf, type SubjectRegion } from "./studio";
 
 export function noise(seed: number) {
   return () => {
@@ -30,10 +30,24 @@ function grid(image: ImageBitmap, side: number) {
 }
 type Grid = ReturnType<typeof grid>;
 
+// The box is a hint. Feather its influence in every direction so that
+// neither a plain wall nor the sky can inherit a rectangular outline.
+function attention(region: SubjectRegion, u: number, v: number) {
+  const [l, t, r, b] = region;
+  const x = (2 * u - l - r) / (r - l + 0.035);
+  const y = (2 * v - t - b) / (b - t + 0.035);
+  return 1 - ease((Math.hypot(x, y) - 0.78) / 0.66);
+}
+
 // Estimate open background on a small grid. Travel from the outside costs
 // little in a smooth field and stops at a silhouette. Never key out an entire
 // colour (white fur, eye lights and pale shirts belong to the drawing too).
-function ground(field: Grid, scene: boolean, protectFeatures = false) {
+function ground(
+  field: Grid,
+  scene: boolean,
+  protectFeatures = false,
+  region?: SubjectRegion,
+) {
   const { w, h, d } = field;
   const n = w * h,
     cost = new Float32Array(n).fill(Infinity);
@@ -65,7 +79,14 @@ function ground(field: Grid, scene: boolean, protectFeatures = false) {
     }
   }
   const keep = new Float32Array(n);
-  for (let p = 0; p < n; p++) keep[p] = ease((cost[p] - 8) / 19);
+  for (let p = 0; p < n; p++) {
+    const priority = region
+      ? attention(region, ((p % w) + 0.5) / w, (Math.floor(p / w) + 0.5) / h)
+      : 0;
+    // Lower the silhouette threshold for weak edges, but leave smooth
+    // backgrounds transparent even inside a hand-picked area.
+    keep[p] = ease((cost[p] - 8 + 2 * priority) / (19 - 15 * priority));
+  }
   // Grow a narrow, soft safety margin across accidental gaps.
   const work = keep.slice();
   for (let pass = 0; pass < 4; pass++) {
@@ -157,6 +178,7 @@ function miniature(
   h: number,
   style: string,
   face: boolean,
+  region?: SubjectRegion,
 ) {
   const source = canvas(w, h),
     photo = source.getContext("2d")!;
@@ -227,7 +249,10 @@ function miniature(
       const i = (y * w + x) * 4;
       const flat = planes.data[i + 1];
       const l = lum[p];
-      const tone = face ? 0.66 : pen ? 0.45 : graphic ? 0.27 : 0.23;
+      const priority = region ? attention(region, x / w, y / h) : 0;
+      const tone =
+        (face ? 0.66 : pen ? 0.45 : graphic ? 0.27 : 0.23) +
+        priority * (face ? 0.1 : 0.18);
       const v = flat * (1 - tone) + l * tone;
       const lift = pen
         ? 0
@@ -283,9 +308,11 @@ export async function illustrate(
   painting: Blob,
   style: string,
   tags: string[],
-  focus: [number, number],
+  automatic: [number, number],
   outline?: Blob,
+  region?: SubjectRegion,
 ) {
+  const focus = focusOf(region, automatic);
   const subject = tags.join(" ");
   const face = /人物|人像|宠物|猫|狗|动物|合照|朋友|家庭|保留细节/.test(
     subject,
@@ -303,8 +330,8 @@ export async function illustrate(
   );
   let plate: HTMLCanvasElement, matte: ReturnType<typeof ground>;
   try {
-    plate = miniature(im, w, h, style, face);
-    matte = ground(grid(im, 150), vista, face);
+    plate = miniature(im, w, h, style, face, region);
+    matte = ground(grid(im, 150), vista, face, region);
   } finally {
     im.close();
   }
@@ -317,7 +344,7 @@ export async function illustrate(
         Math.abs(w * reference.height - h * reference.width) <=
         Math.max(reference.height, reference.width)
       )
-        matte = ground(grid(reference, 150), vista, face);
+        matte = ground(grid(reference, 150), vista, face, region);
     } finally {
       reference.close();
     }
@@ -391,7 +418,14 @@ export async function illustrate(
           ? Math.max(focusWeight, ease((1.15 - corner + 0.11 * sweep) / 0.59))
           : 1);
       const motif = motifs ? ease(protect(u, v, motifs)) : 0;
-      out[4 * p + 3] = 255 * Math.max(alpha, motif);
+      // Protect the subject against decorative fading without reviving the
+      // background. Retain a narrow dry-brush edge around the sheet.
+      const priority = region
+        ? attention(region, u, v) *
+          fg *
+          ease((edge + 0.004 + sweep * 0.008 + fringe * 0.3) / 0.034)
+        : 0;
+      out[4 * p + 3] = 255 * Math.max(alpha, motif, priority);
     }
   g.putImageData(paint, 0, 0);
   return trim(plate);

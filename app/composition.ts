@@ -1,4 +1,9 @@
-import { canvas, type PaintControls } from "./studio";
+import {
+  canvas,
+  regionWeight,
+  type SubjectRegion,
+  type PaintControls,
+} from "./studio";
 import { patches } from "./drawing";
 
 const clamp = (x: number) => Math.min(1, Math.max(0, x));
@@ -56,6 +61,7 @@ export function blockIn(
   architecture: boolean,
   controls: PaintControls,
   focus: [number, number],
+  region?: SubjectRegion,
 ) {
   const emphasis = controls.expression / 100;
   const fidelity = controls.fidelity / 100;
@@ -76,6 +82,14 @@ export function blockIn(
     Math.max(1, longest / (side * (0.82 + fidelity * 0.62 - emphasis * 0.25))),
   );
   const n = cols * rows;
+  const priority = new Float32Array(n);
+  for (let p = 0; p < n; p++) {
+    const u = ((p % cols) + 0.5) / cols,
+      v = (Math.floor(p / cols) + 0.5) / rows;
+    priority[p] = region
+      ? regionWeight(region, u, v)
+      : 0.45 * Math.exp(-((u - focus[0]) ** 2 + (v - focus[1]) ** 2) * 32);
+  }
   const parent = Int32Array.from({ length: n }, (_, i) => i);
   const weight = new Uint32Array(n).fill(1);
   const rgb = Float32Array.from(data);
@@ -106,7 +120,8 @@ export function blockIn(
         : weight[b] <= (face ? 2 : 3)
           ? limit * (face ? 1.3 : 1.8)
           : 0;
-    if (d >= t * t) return;
+    const threshold = t * (1 - 0.67 * Math.max(priority[i], priority[j]));
+    if (d >= threshold * threshold) return;
     const f = weight[b] / (weight[a] + weight[b]);
     for (let k = 0; k < 3; k++)
       rgb[a * 4 + k] += (rgb[b * 4 + k] - rgb[a * 4 + k]) * f;
@@ -147,7 +162,8 @@ export function blockIn(
       v = (Math.floor(p / cols) + 0.5) / rows;
     const local =
       (face ? 0.48 : flat ? 0.13 : 0.16) *
-      (0.7 + 0.7 * fidelity - 0.38 * emphasis);
+        (0.7 + 0.7 * fidelity - 0.38 * emphasis) +
+      0.2 * priority[p];
     const l = lum[p] / 255;
     const spot = Math.exp(
       -((u - fx) ** 2 * 4 + (v - fy + (u - fx) * 0.42) ** 2 * 2.7),

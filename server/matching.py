@@ -4,7 +4,7 @@ import colorsys
 import json
 from io import BytesIO
 
-from PIL import Image, ImageFilter, ImageOps, ImageStat
+from PIL import Image, ImageChops, ImageFilter, ImageOps, ImageStat
 
 from .catalog import NOTES, compatible
 from .poems import POEMS
@@ -58,6 +58,39 @@ def jpeg(im, side=2048):
     out = BytesIO()
     copy.save(out, format="JPEG", quality=93)
     return out.getvalue()
+
+
+def local_focus(photo):
+    """Estimate a visual focal point, without assuming a semantic subject."""
+    size = 72
+    small = photo.resize((size, size), Image.Resampling.BOX)
+
+    def contrast(radius):
+        blurred = small.filter(ImageFilter.GaussianBlur(radius))
+        r, g, b = ImageChops.difference(small, blurred).split()
+        return ImageChops.lighter(ImageChops.lighter(r, g), b)
+
+    # Pool short edges and broader colour changes. Favour a cluster over
+    # isolated noise, and use the centre as a tie breaker on repeated patterns.
+    energy = Image.blend(contrast(1.8), contrast(7), 0.65)
+    density = energy.filter(ImageFilter.GaussianBlur(5))
+    if density.getextrema()[1] < 5:
+        return [0.5, 0.5]
+    peak = max(
+        ((x, y) for y in range(size) for x in range(size)),
+        key=lambda p: (
+            density.getpixel(p)
+            * (1 - sum(((v + 0.5) / size - 0.5) ** 2 for v in p) * 0.65)
+        ),
+    )
+    sx = sy = weight = 0
+    for y in range(max(0, peak[1] - 9), min(size, peak[1] + 10)):
+        for x in range(max(0, peak[0] - 9), min(size, peak[0] + 10)):
+            value = energy.getpixel((x, y))
+            sx += (x + 0.5) * value
+            sy += (y + 0.5) * value
+            weight += value
+    return [round(v / (weight * size), 4) for v in (sx, sy)] if weight else [0.5, 0.5]
 
 
 def visual(value):

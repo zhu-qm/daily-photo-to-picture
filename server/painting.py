@@ -95,6 +95,7 @@ COMPOSITION = {
 class PaintControls:
     expression: int = 60
     fidelity: int = 75
+    region: tuple[float, float, float, float] | None = None
 
     def brief(self):
         marks = (
@@ -111,11 +112,20 @@ class PaintControls:
             if self.fidelity >= 70
             else "保留主体的主要轮廓和表情，选择少量关键细节刻画。"
         )
+        priority = ""
+        if self.region:
+            left, top, right, bottom = self.region
+            priority = (
+                f"以第一张输入图的左上角为原点，横向 {left:.1%} 至 {right:.1%}、"
+                f"纵向 {top:.1%} 至 {bottom:.1%} 是用户指定的重点主体区域。"
+                "沿物象完整轮廓画到区域外，优先保留五官、姿态和细小物件，勿截断、裁图或画出选框。"
+                "坐标仅用于定位输入中的主体。"
+            )
         return (
             f"转绘强度 {self.expression}/100。{marks}"
             f"主体保真度 {self.fidelity}/100。{detail}"
             "两个数分别控制画法与造型。始终保持数量、身份和空间关系，"
-            "即使笔法细致也要从头作画，不沿用摄影纹理。"
+            "即使笔法细致也要从头作画，不沿用摄影纹理。" + priority
         )
 
 

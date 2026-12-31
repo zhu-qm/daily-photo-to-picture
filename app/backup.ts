@@ -26,6 +26,10 @@ const uuid = "[0-9a-f]{32}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}";
 const id = z.string().regex(new RegExp("^(" + uuid + ")$"));
 const timestamp = z.int().positive().max(8640000000000000);
 const unit = z.number().min(0).max(1);
+const region = z
+  .tuple([unit, unit, unit, unit])
+  .refine(([l, t, r, b]) => l < r && t < b)
+  .optional();
 const channel = z.int().min(0).max(255);
 const palette = z.array(z.tuple([channel, channel, channel])).max(6);
 const name = z.string().max(512);
@@ -44,6 +48,7 @@ const analysis = z.object({
 });
 const control = z.int().min(0).max(100);
 const painting = z.object({
+  region,
   controls: z.object({ expression: control, fidelity: control }).optional(),
   image: name,
   aligned: z.boolean().optional(),
@@ -84,6 +89,7 @@ const savedEntry = z.object({
     .object({
       image: name,
       cloud: z.boolean().optional(),
+      region,
       version: z.int().nonnegative().optional(),
     })
     .optional(),

@@ -10,7 +10,7 @@ from zipfile import ZipFile
 
 import httpx
 from fastapi.testclient import TestClient
-from PIL import Image, ImageOps
+from PIL import Image, ImageDraw, ImageOps
 
 from server import main
 from server.catalog import EXTRA, NOTES, ROOT, STYLES
@@ -163,6 +163,29 @@ class Studio(unittest.TestCase):
                 else:
                     self.assertEqual(NOTES[m["id"]][2], style)
         self.assertEqual(0, main.counts("openai")["vision"])
+
+    def test_local_focus_and_invalid_cloud_coordinates(self):
+        scene = Image.new("RGB", (420, 280), "#81baf1")
+        self.assertEqual(main.local_focus(scene), [0.5, 0.5])
+        for x, y in [(47, 35), (365, 35), (55, 239), (372, 245)]:
+            img = scene.copy()
+            ImageDraw.Draw(img).ellipse(
+                (x - 15, y - 15, x + 15, y + 15), fill="#d53626"
+            )
+            data = {"file": ("test.jpg", jpeg(img), "image/jpeg")}
+            result = self.client.post("/api/analyze", files=data).json()["focus"]
+            self.assertAlmostEqual(result[0], x / img.width, delta=0.035)
+            self.assertAlmostEqual(result[1], y / img.height, delta=0.035)
+        for bad in (None, [1], [-0.2, 0.1], "42"):
+            with patch(
+                "server.providers.visual_json",
+                return_value={"tags": ["湖水"], "focus": bad},
+            ):
+                cloud = self.client.post(
+                    "/api/analyze", files=data, data={"provider": "openai"}
+                ).json()
+                self.assertEqual(cloud["focus"], result)
+                self.assertIn("湖水", cloud["tags"])
 
     def test_photo_checks(self):
         self.assertEqual(
@@ -500,7 +523,23 @@ class Studio(unittest.TestCase):
             patch("server.providers.illustrate_openai") as draw,
         ):
             for endpoint in ("paint", "paint-kit", "paint-pair", "illustrate"):
-                for bad in ({"expression": -1}, {"fidelity": 101}, {"fidelity": "abc"}):
+                for bad in (
+                    {"expression": -1},
+                    {"fidelity": 101},
+                    {"fidelity": "abc"},
+                    *(
+                        {"region": value}
+                        for value in (
+                            "bad",
+                            "[0,0,1]",
+                            "[0,0,1,1.5]",
+                            "[false,0,1,1]",
+                            "[0,0,NaN,1]",
+                            "[0,0,0,1]",
+                            "[0,1,1,0.4]",
+                        )
+                    ),
+                ):
                     r = self.client.post(
                         "/api/" + endpoint, files=self.file, data={**data, **bad}
                     )
@@ -522,7 +561,13 @@ class Studio(unittest.TestCase):
                 self.assertIn("禁止保留摄影底层", prompt)
 
     def test_export_matches_model_request_without_calling_a_model(self):
-        data = {"work_id": 125234, "style": "impasto", "expression": 90, "fidelity": 35}
+        data = {
+            "work_id": 125234,
+            "style": "impasto",
+            "expression": 90,
+            "fidelity": 35,
+            "region": "[0,0.12,0.55,1]",
+        }
         with patch.dict("os.environ", {}, clear=True):
             r = self.client.post("/api/paint-kit", files=self.file, data=data)
         self.assertEqual(200, r.status_code)
@@ -537,6 +582,8 @@ class Studio(unittest.TestCase):
             for marker in (
                 "转绘强度 90/100",
                 "主体保真度 35/100",
+                "横向 0.0% 至 55.0%",
+                "纵向 12.0% 至 100.0%",
                 "莫奈",
                 "普尔维尔的低潮",
                 "刮刀",
@@ -694,7 +741,12 @@ class Studio(unittest.TestCase):
             r = self.client.post(
                 "/api/illustrate",
                 files=files,
-                data={"style": "impasto", "expression": 35, "fidelity": 95},
+                data={
+                    "style": "impasto",
+                    "expression": 35,
+                    "fidelity": 95,
+                    "region": "[0.23,0.13,0.76,0.95]",
+                },
             )
             self.assertEqual((r.status_code, r.content == mock), (200, True))
             request.assert_awaited_once()
@@ -703,6 +755,7 @@ class Studio(unittest.TestCase):
             self.assertEqual(kwargs["files"][0][1][1], jpeg(sanitized(painting), 1536))
             self.assertIn("转绘强度 35/100", kwargs["data"]["prompt"])
             self.assertIn("主体保真度 95/100", kwargs["data"]["prompt"])
+            self.assertIn("横向 23.0% 至 76.0%", kwargs["data"]["prompt"])
             self.assertIn("关键动作", kwargs["data"]["prompt"])
             self.assertIn("眼睛、瞳孔与高光", kwargs["data"]["prompt"])
             self.assertIn("禁止用不规则裁切", kwargs["data"]["prompt"])

@@ -1,6 +1,9 @@
 import {
   canvas,
   defaultControls,
+  focusOf,
+  regionWeight,
+  type SubjectRegion,
   makeBlob,
   scale,
   type Match,
@@ -28,8 +31,10 @@ export async function study(
   guide?: PaintGuide,
   subjects: string[] = [],
   controls = defaultControls,
-  focus: [number, number] = [0.5, 0.5],
+  automatic: [number, number] = [0.5, 0.5],
+  region?: SubjectRegion,
 ) {
+  const focus = focusOf(region, automatic);
   const expression = controls.expression / 100;
   const fidelity = controls.fidelity / 100;
   const photoStudy = await scale(photo, 1600);
@@ -54,6 +59,7 @@ export async function study(
     architecture,
     controls,
     focus,
+    region,
   );
   const ramp = tintRamp(guide?.palette ?? match.palette);
   const scaleFactor = (Math.max(w, h) / 1500) * (guide?.stroke ?? 1);
@@ -76,6 +82,7 @@ export async function study(
     architecture,
     expression,
     fidelity,
+    region,
   };
   if (
     style === "pen" ||
@@ -333,7 +340,11 @@ export async function study(
       const p = at(x, y),
         L = lum[p];
       const zone = flow.at(x, y);
-      const attention = flow.detail[zone] * fidelity;
+      const priority = region ? regionWeight(region, x / w, y / h) : 0;
+      const attention = Math.max(
+        flow.detail[zone] * fidelity,
+        priority * (0.7 + 0.3 * fidelity),
+      );
       const accent = attention > 0.46 && layer >= 3;
       if (wash && (L > 232 || (L > 193 && !accent && random() < 0.67)))
         continue;
@@ -355,7 +366,7 @@ export async function study(
         const cutoff =
           [0, 0, 15, 42, 72, 85][layer] *
           (1.06 + 0.36 * expression - 0.82 * attention);
-        if (face && layer >= 4) {
+        if ((face || priority > 0.55) && layer >= 4) {
           // Small high-contrast islands can have near-zero gradient
           // at the centre (a catchlight surrounded by a dark iris).
           const localRange = Math.max(

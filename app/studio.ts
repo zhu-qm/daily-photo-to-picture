@@ -77,9 +77,31 @@ export type PaintGuide = {
   stroke: number;
   direction: "contour" | "horizontal" | "vertical" | "diagonal";
 };
+// Coordinates in the complete, orientation-corrected input. Never a crop.
+export type SubjectRegion = [number, number, number, number];
+export function focusOf(
+  region?: SubjectRegion,
+  automatic: [number, number] = [0.5, 0.5],
+): [number, number] {
+  if (!region) return automatic;
+  return [(region[0] + region[2]) / 2, (region[1] + region[3]) / 2];
+}
+
+// Protect the full selection, blending into its surroundings over a rounded
+// perimeter. Keep the transition narrow even when the selection is large.
+export function regionWeight(region: SubjectRegion, x: number, y: number) {
+  const [l, t, r, b] = region;
+  const dx = Math.max(l - x, 0, x - r);
+  const dy = Math.max(t - y, 0, y - b);
+  const radius = 0.028 + 0.09 * Math.min(r - l, b - t);
+  const f = Math.min(1, Math.sqrt(dx * dx + dy * dy) / radius);
+  return 1 - f * f * (3 - 2 * f);
+}
+
 export type PaintControls = { expression: number; fidelity: number };
 export const defaultControls: PaintControls = { expression: 60, fidelity: 75 };
 export type Painting = {
+  region?: SubjectRegion;
   controls?: PaintControls;
   image: Blob;
   aligned?: boolean;
@@ -89,7 +111,12 @@ export type Painting = {
   style: string;
   guide?: PaintGuide;
 };
-export type Illustration = { image: Blob; cloud?: boolean; version?: number };
+export type Illustration = {
+  image: Blob;
+  region?: SubjectRegion;
+  cloud?: boolean;
+  version?: number;
+};
 export type Entry = {
   id: string;
   source: string;

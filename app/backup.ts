@@ -48,6 +48,7 @@ const analysis = z.object({
 });
 const control = z.int().min(0).max(100);
 const painting = z.object({
+  focus: z.tuple([unit, unit]).optional(),
   region,
   controls: z.object({ expression: control, fidelity: control }).optional(),
   image: name,

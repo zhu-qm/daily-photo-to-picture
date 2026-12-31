@@ -15,13 +15,12 @@ import {
   Images,
   LoaderCircle,
   Palette,
-  RefreshCcw,
-  RotateCcw,
   Save,
   Settings as Cog,
   Sparkles,
   X,
 } from "lucide-react";
+import { BrushControls, FrameControls, Lettering } from "./controls";
 import { FocusControl } from "./focus";
 import { Brand, Home, StyleStrip } from "./home";
 import {
@@ -42,7 +41,6 @@ import {
   defaultControls,
   defaultFrame,
   download,
-  languages,
   makeBlob,
   modes,
   retrieve,
@@ -56,7 +54,6 @@ import type {
   Entry,
   Frame,
   Illustration,
-  Match,
   Mode,
   PaintGuide,
   Painting,
@@ -67,13 +64,20 @@ import type {
   SubjectRegion,
 } from "./studio";
 import { poster, linesOf, shortVerse } from "./render";
-import { illustrate, clearPaper } from "./vignette";
+import { illustrate } from "./vignette";
+import {
+  readPhoto,
+  materials,
+  drawIllustration,
+  cancelReservation,
+  paintingFocus,
+} from "./creation";
 import { study } from "./pigment";
 
 const themes = { ivory: "暖白画廊", pine: "松墨书房", pond: "印象派" };
 type Theme = keyof typeof themes;
 type Session = { id: string; file: Blob; draft: string };
-const localIllustrationVersion = 4;
+const localIllustrationVersion = 5;
 function sameRegion(a?: SubjectRegion, b?: SubjectRegion) {
   return (
     a === b || !!(a && b && a.every((v, i) => Math.abs(v - b[i]) < 0.00001))
@@ -140,6 +144,7 @@ export default function Studio() {
   const separate = !!painting && !painting.aligned;
   const illustrationRegion = separate ? paintedRegion : region;
   const onArtwork = !paintMode && separate;
+  const illustrationFocus = separate ? painting?.focus : analysis?.focus;
   const focusImage = onArtwork ? paintURL : originalURL;
   function changeRegion(next?: SubjectRegion) {
     if (sameRegion(next, onArtwork ? paintedRegion : region)) return;
@@ -256,12 +261,6 @@ export default function Studio() {
     document.addEventListener("keydown", key);
     return () => document.removeEventListener("keydown", key);
   }, []);
-  async function read(file: Blob, p: Provider) {
-    const body = new FormData();
-    body.append("file", file, "photo.jpg");
-    body.append("provider", p);
-    return (await (await api("analyze", body)).json()) as Analysis;
-  }
   // Painting and the matching card can request the same freshly analysed photo.
   const pendingMatch = useRef<
     { key: string; request: Promise<Result> } | undefined
@@ -369,7 +368,7 @@ export default function Studio() {
       painting.image,
       artStyle,
       drawingTags(analysis),
-      analysis?.focus || [0.5, 0.5],
+      illustrationFocus ?? [0.5, 0.5],
       painting.aligned ? photo.file : undefined,
       illustrationRegion,
     )
@@ -396,6 +395,7 @@ export default function Studio() {
     artStyle,
     subject,
     illustrationRegion,
+    illustrationFocus,
   ]);
 
   useEffect(() => {
@@ -443,7 +443,7 @@ export default function Studio() {
   async function begin(file: Promise<Blob> | Blob, hint = "") {
     await run("正在分析色彩和构图", async () => {
       const blob = await clean(await file);
-      const a = await read(blob, "local");
+      const { analysis: a } = await readPhoto(blob, "local");
       const s = { id: uid(), draft: uid(), file: blob };
       setPhoto(s);
       setControls(defaultControls);
@@ -500,9 +500,14 @@ export default function Studio() {
           ? e.illustration.region
           : e.paint?.region,
       );
-      setPaintedRegion(
-        e.illustration ? e.illustration.region : e.paint?.region,
-      );
+      // In the first version with manual selections the photo box was
+      // copied onto remote paintings. Do not reuse an unconfirmed copy.
+      const inherited =
+        e.paint &&
+        !e.paint.aligned &&
+        !e.paint.focus &&
+        sameRegion(e.illustration?.region, e.paint.region);
+      setPaintedRegion(inherited ? undefined : e.illustration?.region);
       setAnalysis(e.analysis);
       setResult(undefined);
       setMode(e.mode);
@@ -517,7 +522,9 @@ export default function Studio() {
         e.paint &&
         e.illustration &&
         !e.illustration.cloud &&
-        (e.illustration.version ?? 0) < localIllustrationVersion;
+        // Version 5 only changes manually selected silhouettes.
+        (e.illustration.version ?? 0) <
+          (e.illustration.region ? localIllustrationVersion : 4);
       setIllustration(oldLocal ? undefined : e.illustration);
       setSavedPoster(
         e.mode === "poster" && e.illustration && !oldLocal && e.frame?.fit
@@ -613,35 +620,31 @@ export default function Studio() {
       } else setError("浏览器空间不足或存储被禁用，未能保存。请直接下载作品。");
     }
   }
-  async function understand() {
+  async function understand(next?: Provider) {
     if (!photo || !analysis) return;
-    if (!visionPending) return analysis;
-    const a = await read(photo.file, vision);
+    if (!visionPending) return { analysis, reservation: null };
+    const result = await readPhoto(photo.file, vision, next);
+    const a = result.analysis;
+    const autoMoved =
+      !separate &&
+      !region &&
+      a.focus.some((value, i) => value !== analysis.focus[i]);
+    const tagsChanged =
+      drawingTags(a).join(" ") !== drawingTags(analysis).join(" ");
     setAnalysis(a);
-    if (!subject && !illustration?.cloud) setIllustration(undefined);
-    return a;
-  }
-  function addControls(
-    body: FormData,
-    values: typeof controls,
-    area?: SubjectRegion,
-  ) {
-    if (area) body.append("region", JSON.stringify(area));
-    body.append("expression", String(values.expression));
-    body.append("fidelity", String(values.fidelity));
-  }
-  function materials(file: Blob, m: Match, values = controls) {
-    const body = new FormData();
-    body.append("file", file, "photo.jpg");
-    body.append("work_id", String(m.id || 0));
-    body.append("style", m.style);
-    addControls(body, values, region);
-    return body;
+    if (!illustration?.cloud && (autoMoved || tagsChanged)) {
+      setIllustration(undefined);
+      setPreview(undefined);
+    }
+    return result;
   }
   function exportKit() {
     if (!photo || !result) return;
     run("正在整理照片、参考画和重绘指令", async () => {
-      const r = await api("paint-kit", materials(photo.file, result.match));
+      const r = await api(
+        "paint-kit",
+        materials(photo.file, result.match, controls, region),
+      );
       download(await r.blob(), "重绘素材");
       notify("按编号上传图片，再使用 prompt.txt 的指令");
     });
@@ -649,14 +652,18 @@ export default function Studio() {
   async function paint() {
     if (!photo || !analysis || !result) return;
     await run(visionPending ? "正在分析画面" : "正在匹配馆藏", async () => {
+      let reservation: string | null = null;
       try {
-        const a = await understand();
-        if (!a) return;
+        const info = await understand(image === "local" ? undefined : image);
+        if (!info) return;
+        reservation = info.reservation;
+        const a = info.analysis;
         const r = a === analysis ? result : await recommend(a);
         const m = r.match,
           ref = workById(m.id);
         const subjects = drawingTags(a);
         let blob: Blob;
+        let focus: Painting["focus"];
         let guide: PaintGuide | undefined;
         let model = "本地画笔习作";
         if (image === "local") {
@@ -678,9 +685,12 @@ export default function Studio() {
               : "图像模型正在整幅重绘 · ") +
               (ref ? "参考《" + ref.title + "》" : "仅按流派"),
           );
-          const body = materials(photo.file, m);
+          const body = materials(photo.file, m, controls, region);
+          if (reservation) body.append("reservation", reservation);
           body.append("provider", image);
           const response = await api("paint", body);
+          reservation = null;
+          focus = paintingFocus(response);
           if (image === "deepseek") {
             const plan: { guide: PaintGuide; model: string } =
               await response.json();
@@ -704,6 +714,7 @@ export default function Studio() {
         }
         const art = {
           image: blob,
+          focus,
           controls,
           region,
           aligned: image === "local" || image === "deepseek",
@@ -716,10 +727,11 @@ export default function Studio() {
         setIllustration(undefined);
         setPreview(undefined);
         setPainting(art);
-        setPaintedRegion(region);
+        setPaintedRegion(undefined);
         setCompare(false);
         await save(art, { analysis: a });
       } finally {
+        if (reservation) await cancelReservation("paint", reservation);
         reload().catch(fail);
       }
     });
@@ -738,15 +750,6 @@ export default function Studio() {
       notify("已导出 " + size + " 像素海报");
     });
   }
-  async function drawIllustration(source: Blob, reservation?: string) {
-    const body = new FormData();
-    body.append("file", source, "painting");
-    if (reservation) body.append("reservation", reservation);
-    body.append("style", artStyle);
-    addControls(body, usedControls, illustrationRegion);
-    const response = await api("illustrate", body);
-    return clearPaper(await response.blob());
-  }
   function drawPair() {
     if (!photo || !painting?.aligned || !settings?.openai.ready || captionError)
       return;
@@ -760,6 +763,7 @@ export default function Studio() {
             style: artStyle,
           },
           usedControls,
+          region,
         );
         const response = await api("paint-pair", body);
         reservation = response.headers.get("X-Illustration-Reservation");
@@ -770,6 +774,7 @@ export default function Studio() {
           region,
           image,
           aligned: false,
+          focus: paintingFocus(response),
           guide: undefined,
           model: settings.openai.image + " · 整幅重绘",
         };
@@ -781,13 +786,16 @@ export default function Studio() {
         working("2 / 2 · 正在从新画作创作独立插画");
         try {
           const drawing = {
-            image: await drawIllustration(image, reservation),
-            region,
+            // Only the original photo has a confirmed selection. The new
+            // painting may place its subject anywhere in the frame.
+            image: await drawIllustration(image, artStyle, usedControls, {
+              reservation,
+            }),
             cloud: true,
           };
           reservation = null;
           setPainting(art);
-          setPaintedRegion(region);
+          setPaintedRegion(undefined);
           setStyle(art.style);
           setIllustration(drawing);
           await save(art, { drawing, pairStage: "poster" });
@@ -798,12 +806,7 @@ export default function Studio() {
           );
         }
       } finally {
-        if (reservation) {
-          // Idempotent if the second request has already been counted.
-          const cancel = new FormData();
-          cancel.append("reservation", reservation);
-          await api("cancel-illustration", cancel).catch(() => undefined);
-        }
+        if (reservation) await cancelReservation("illustration", reservation);
         reload().catch(fail);
       }
     });
@@ -812,7 +815,12 @@ export default function Studio() {
     if (!painting || captionError) return;
     run("正在从转绘作品重新提炼主体", async () => {
       try {
-        const image = await drawIllustration(painting.image);
+        const image = await drawIllustration(
+          painting.image,
+          artStyle,
+          usedControls,
+          { region: illustrationRegion },
+        );
         const drawing = { image, region: illustrationRegion, cloud: true };
         setIllustration(drawing);
         await save(painting, { drawing });
@@ -1148,7 +1156,11 @@ export default function Studio() {
               {focusImage && (
                 <FocusControl
                   src={focusImage}
-                  automatic={analysis?.focus ?? [0.5, 0.5]}
+                  automatic={
+                    (onArtwork ? painting?.focus : analysis?.focus) ?? [
+                      0.5, 0.5,
+                    ]
+                  }
                   painting={onArtwork}
                   region={onArtwork ? paintedRegion : region}
                   apply={changeRegion}
@@ -1203,64 +1215,11 @@ export default function Studio() {
                       <p>{result.match.reason}</p>
                     ))}
                   {best && <p className="reason">{result?.match.reason}</p>}
-                  <div
-                    className="brush-controls"
-                    role="group"
-                    aria-label="画法调节"
-                  >
-                    <div className="title-row">
-                      <strong>画法调节</strong>
-                      <button
-                        className="small-link"
-                        onClick={() => setControls(defaultControls)}
-                        disabled={
-                          controls.expression === defaultControls.expression &&
-                          controls.fidelity === defaultControls.fidelity
-                        }
-                      >
-                        <RotateCcw size={13} />
-                        恢复默认
-                      </button>
-                    </div>
-                    {(["expression", "fidelity"] as const).map((key) => {
-                      const value = controls[key];
-                      const title =
-                        key === "expression" ? "转绘强度" : "主体保真度";
-                      const words =
-                        key === "expression"
-                          ? ["细腻", "鲜明", "写意"]
-                          : ["概括", "均衡", "精细"];
-                      const word = words[value < 35 ? 0 : value < 70 ? 1 : 2];
-                      return (
-                        <label key={key}>
-                          <span>{title}</span>
-                          <input
-                            type="range"
-                            min="0"
-                            max="100"
-                            step="5"
-                            value={value}
-                            aria-label={title}
-                            aria-valuetext={word + " " + value}
-                            onChange={(e) =>
-                              setControls({
-                                ...controls,
-                                [key]: Number(e.target.value),
-                              })
-                            }
-                          />
-                          <span className="brush-value">
-                            {word} <b>{value}</b>
-                          </span>
-                        </label>
-                      );
-                    })}
-                    <small>
-                      {changedControls
-                        ? "新参数将在重画时生效，当前作品和海报保持原样。"
-                        : "强度决定用笔和色块的变化，保真度控制轮廓与细节。"}
-                    </small>
-                  </div>
+                  <BrushControls
+                    controls={controls}
+                    setControls={setControls}
+                    changedControls={!!changedControls}
+                  />
                   <label>
                     绘制方式
                     <SelectProvider
@@ -1289,6 +1248,9 @@ export default function Studio() {
                           : "开始整幅重绘"}
                   </button>
                   <p className="usage">
+                    {visionPending &&
+                      image !== "local" &&
+                      "先检查分析与绘制的次数和预算。"}
                     {visionPending
                       ? providerNames[vision] + " 将分析一次并更新匹配。"
                       : ""}
@@ -1343,47 +1305,7 @@ export default function Studio() {
                       </button>
                     )}
                   </div>
-                  <div className="options">
-                    <label>
-                      上半幅
-                      <select
-                        aria-label="原照取景"
-                        value={frame.fit}
-                        onChange={(e) =>
-                          setFrame({
-                            ...frame,
-                            fit: e.target.value as Frame["fit"],
-                            x: 0.5,
-                            y: 0.5,
-                          })
-                        }
-                      >
-                        <option value="contain">保留完整原照</option>
-                        <option value="cover">铺满并调整取景</option>
-                      </select>
-                    </label>
-                    <label>
-                      插画大小
-                      <input
-                        type="range"
-                        min=".7"
-                        max="1.2"
-                        step=".05"
-                        value={frame.size}
-                        aria-label="插画大小"
-                        onChange={(e) =>
-                          setFrame({ ...frame, size: +e.target.value })
-                        }
-                      />
-                      <button
-                        title="重置插画大小"
-                        aria-label="重置插画大小"
-                        onClick={() => setFrame({ ...frame, size: 1 })}
-                      >
-                        <RotateCcw size={15} />
-                      </button>
-                    </label>
-                  </div>
+                  <FrameControls frame={frame} setFrame={setFrame} />
                   {painting && !settings.openai.ready && (
                     <p className="usage">
                       本地插画用于预览构图。配置 OpenAI
@@ -1401,7 +1323,7 @@ export default function Studio() {
                         <Sparkles size={15} />用 OpenAI 重绘原照和插画 · 2 次
                       </button>
                       <small>
-                        先检查站点的两次额度与预算。发送原照和可用的参考画，再发送新画作。分别计费，画作和海报分别保存。
+                        先检查两次额度与预算。发送原照、选区与可用的参考画，再仅发送新画作，由模型重新识别主体。分别计费、保存。
                         {quote("openai", "image") &&
                           "每次" + quote("openai", "image")}
                       </small>
@@ -1435,71 +1357,19 @@ export default function Studio() {
                         )}
                       </div>
                     )}
-                  <div className="lettering">
-                    <div className="title-row">
-                      <label htmlFor="caption">海报题字</label>
-                      {caption.trim() ? (
-                        <button
-                          className="small-link"
-                          onClick={() => setCaption("")}
-                        >
-                          清空题字
-                        </button>
-                      ) : (
-                        <select
-                          aria-label="自动题字"
-                          value={language}
-                          onChange={(e) => setLanguage(e.target.value)}
-                        >
-                          {Object.entries(languages).map(([k, n]) => (
-                            <option value={k} key={k}>
-                              {n}
-                            </option>
-                          ))}
-                        </select>
-                      )}
-                    </div>
-                    <textarea
-                      id="caption"
-                      rows={2}
-                      value={caption}
-                      aria-invalid={captionError}
-                      placeholder={autoLabel || "写一两行短句，或保留空白"}
-                      onChange={(e) => setCaption(e.target.value)}
-                    />
-                    {captionError ? (
-                      <small role="alert">
-                        请精简至两行以内，每行最多 32 个字符。
-                      </small>
-                    ) : caption.trim() ? (
-                      <small>已用你的题字，可换行一次。</small>
-                    ) : poem && autoLabel ? (
-                      <div className="verse attribution">
-                        <button
-                          onClick={() => setPoemInfo(true)}
-                          title="查看出处"
-                          aria-label="查看出处"
-                        >
-                          <span>
-                            {poem.author} · <span>{poem.title}</span>
-                          </span>
-                          <ExternalLink size={13} />
-                        </button>
-                        {(result?.poems.length || 0) > 1 && (
-                          <button onClick={changePoem}>
-                            <RefreshCcw size={13} />
-                            换一句
-                          </button>
-                        )}
-                      </div>
-                    ) : (
-                      <small>
-                        {language === "none"
-                          ? "当前无字，输入内容即可题字。"
-                          : "这幅插画暂留空白，也可以自己题字。"}
-                      </small>
-                    )}
-                  </div>
+                  <Lettering
+                    caption={caption}
+                    setCaption={setCaption}
+                    captionError={captionError}
+                    autoLabel={autoLabel}
+                    language={language}
+                    setLanguage={setLanguage}
+                    poem={poem}
+                    openSource={() => setPoemInfo(true)}
+                    changePoem={
+                      (result?.poems.length || 0) > 1 ? changePoem : undefined
+                    }
+                  />
                   {visionPending && (
                     <button
                       className="small-link"

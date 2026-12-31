@@ -251,6 +251,151 @@ class Studio(unittest.TestCase):
             self.assertEqual(main.counts("openai")["vision"], 1)
             self.assertEqual(main.counts("deepseek")["image"], 0)
 
+    def analyze_for_paint(self, provider="openai", paint_provider="openai"):
+        return self.client.post(
+            "/api/analyze",
+            files=self.file,
+            data={"provider": provider, "paint_provider": paint_provider},
+        )
+
+    def use_paint_hold(self, token, provider="openai"):
+        return self.client.post(
+            "/api/paint",
+            files=self.file,
+            data={
+                "style": "impasto",
+                "work_id": 125234,
+                "provider": provider,
+                "reservation": token,
+            },
+        )
+
+    def test_joint_check_before_vision_same_or_different_provider(self):
+        with patch("server.providers.analyze") as analyze:
+            with patch.object(main, "LIMIT", 1):
+                self.assertEqual(self.analyze_for_paint().status_code, 429)
+            with patch.dict(
+                "os.environ",
+                {
+                    "OPENAI_DAILY_BUDGET": "0.80",
+                    "OPENAI_IMAGE_ESTIMATE": "0.80",
+                    "OPENAI_VISION_ESTIMATE": "0.01",
+                },
+            ):
+                self.assertEqual(self.analyze_for_paint().status_code, 429)
+                with patch.dict("os.environ", {"OPENAI_DAILY_BUDGET": "0.79"}):
+                    self.assertEqual(
+                        self.analyze_for_paint("deepseek").status_code, 429
+                    )
+            with patch.dict("os.environ", {"OPENAI_API_KEY": ""}):
+                self.assertEqual(self.analyze_for_paint("deepseek").status_code, 400)
+            analyze.assert_not_awaited()
+            for provider in ("deepseek", "openai"):
+                self.assertEqual(main.counts(provider), {"vision": 0, "image": 0})
+                with patch.object(main, "LIMIT", 1):
+                    self.assertEqual(main.counts(provider, "image")["image"], 1)
+
+    def test_joint_hold_same_provider_exact_budget_and_response_focus(self):
+        painting = (ROOT / "public/samples/street-impasto.png").read_bytes()
+        with (
+            patch.dict(
+                "os.environ",
+                {
+                    "OPENAI_DAILY_BUDGET": "0.81",
+                    "OPENAI_IMAGE_ESTIMATE": "0.80",
+                    "OPENAI_VISION_ESTIMATE": "0.01",
+                },
+            ),
+            patch("server.providers.analyze", return_value=(["猫"], [0.13, 0.72])),
+            patch("server.providers.edit_openai", return_value=painting) as edit,
+        ):
+            r = self.analyze_for_paint()
+            self.assertEqual(r.status_code, 200)
+            token = r.headers["X-Paint-Reservation"]
+            self.assertEqual(main.counts("openai"), {"vision": 1, "image": 0})
+            self.assertEqual(
+                self.client.post(
+                    "/api/illustrate", files=self.file, data={"style": "ink"}
+                ).status_code,
+                429,
+            )
+            self.assertEqual(
+                self.client.post(
+                    "/api/illustrate",
+                    files=self.file,
+                    data={"style": "ink", "reservation": token},
+                ).status_code,
+                409,
+            )
+            self.assertEqual(self.use_paint_hold(token, "deepseek").status_code, 409)
+            result = self.use_paint_hold(token)
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(
+                json.loads(result.headers["X-Painting-Focus"]),
+                main.local_focus(sanitized(painting)),
+            )
+            self.assertEqual(self.use_paint_hold(token).status_code, 409)
+            edit.assert_awaited_once()
+            self.assertEqual(main.counts("openai"), {"vision": 1, "image": 1})
+
+    def test_cross_provider_hold_is_atomic_and_charges_each_once(self):
+        with (
+            patch.object(main, "LIMIT", 1),
+            patch(
+                "server.providers.analyze", return_value=(["猫"], [0.2, 0.3])
+            ) as analyze,
+            patch(
+                "server.providers.edit_openai",
+                return_value=(ROOT / "public/samples/street-impasto.png").read_bytes(),
+            ),
+        ):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(
+                    pool.map(lambda _: self.analyze_for_paint("deepseek"), range(2))
+                )
+            self.assertEqual(sorted(r.status_code for r in results), [200, 429])
+            analyze.assert_awaited_once()
+            token = next(r for r in results if r.status_code == 200).headers[
+                "X-Paint-Reservation"
+            ]
+            self.assertEqual(
+                self.client.post(
+                    "/api/analyze", files=self.file, data={"provider": "openai"}
+                ).status_code,
+                429,
+            )
+            self.assertEqual(self.use_paint_hold(token).status_code, 200)
+            self.assertEqual(main.counts("deepseek"), {"vision": 1, "image": 0})
+            self.assertEqual(main.counts("openai"), {"vision": 0, "image": 1})
+
+    def test_failed_cancelled_and_expired_paint_holds(self):
+        with patch.object(main, "LIMIT", 3):
+            with patch(
+                "server.providers.analyze",
+                side_effect=main.HTTPException(502, "model unavailable"),
+            ):
+                self.assertEqual(self.analyze_for_paint("deepseek").status_code, 502)
+            with patch("server.providers.analyze", return_value=(["猫"], [0.1, 0.3])):
+                first = self.analyze_for_paint("deepseek").headers[
+                    "X-Paint-Reservation"
+                ]
+                for _ in range(2):
+                    self.assertEqual(
+                        self.client.post(
+                            "/api/cancel-paint", data={"reservation": first}
+                        ).status_code,
+                        204,
+                    )
+                with patch.object(main, "time", return_value=100):
+                    last = self.analyze_for_paint("deepseek").headers[
+                        "X-Paint-Reservation"
+                    ]
+                with patch.object(main, "time", return_value=100 + main.HOLD_SECONDS):
+                    for token in (first, last):
+                        self.assertEqual(self.use_paint_hold(token).status_code, 409)
+                for n in range(1, 4):
+                    self.assertEqual(main.counts("openai", "image")["image"], n)
+
     def start_pair(self):
         return self.client.post(
             "/api/paint-pair",

@@ -77,65 +77,100 @@ def usage_transaction():
         con.execute(
             "CREATE TABLE IF NOT EXISTS illustration_holds (id TEXT PRIMARY KEY, provider TEXT, expires INTEGER)"
         )
-        con.execute("DELETE FROM illustration_holds WHERE expires<=?", (int(time()),))
+        # Keep the original table and its three-column schema usable by
+        # earlier installations. A paint hold cannot authorize an illustration.
+        con.execute(
+            "CREATE TABLE IF NOT EXISTS paint_holds (id TEXT PRIMARY KEY, provider TEXT, expires INTEGER)"
+        )
+        now = int(time())
+        con.execute("DELETE FROM illustration_holds WHERE expires<=?", (now,))
+        con.execute("DELETE FROM paint_holds WHERE expires<=?", (now,))
         yield con
 
 
-def release_hold(reservation: str):
+def release_hold(reservation: str, *, paint=False):
     with usage_transaction() as con:
-        con.execute("DELETE FROM illustration_holds WHERE id=?", (reservation,))
+        if paint:
+            con.execute("DELETE FROM paint_holds WHERE id=?", (reservation,))
+        else:
+            con.execute("DELETE FROM illustration_holds WHERE id=?", (reservation,))
 
 
-def counts(provider, kind=None, *, reserve=None, consume=None):
-    with usage_transaction() as con:
-        key = (date.today().isoformat(), provider)
-        row = {"vision": 0, "image": 0}
-        row.update(
-            con.execute("SELECT kind,n FROM calls WHERE day=? AND provider=?", key)
+def _usage(con, day, provider):
+    row = {"vision": 0, "image": 0}
+    row.update(
+        con.execute(
+            "SELECT kind,n FROM calls WHERE day=? AND provider=?", (day, provider)
         )
+    )
+    return row
+
+
+def _check_capacity(con, provider, row, kind, message):
+    # Include the hold just inserted in this transaction, even if a different
+    # provider will complete the second step. All holds cover image calls.
+    pending = con.execute(
+        "SELECT (SELECT count(*) FROM illustration_holds WHERE provider=?) + "
+        "(SELECT count(*) FROM paint_holds WHERE provider=?)",
+        (provider, provider),
+    ).fetchone()[0]
+    if LIMIT and sum(row.values()) + pending + int(kind is not None) > LIMIT:
+        raise HTTPException(429, f"{message}今日剩余次数不足或已被其他任务预留。")
+    cost = estimate(provider, row)
+    if cost["budget"] > 0:
+        if min(cost["vision"], cost["image"]) <= 0:
+            raise HTTPException(400, "启用预算后请先配置两种任务的单次估价。")
+        projected = cost["spent"] + pending * cost["image"]
+        if kind:
+            projected += cost[kind]
+        if projected > cost["budget"]:
+            raise HTTPException(429, f"{message}预计超过本服务商今日预算。")
+
+
+def counts(
+    provider, kind=None, *, reserve=None, consume=None, paint_provider=None, paint=False
+):
+    with usage_transaction() as con:
+        day = date.today().isoformat()
+        row = _usage(con, day, provider)
         if kind is None:
             return row
 
-        # Consume and charge atomically. A stale or reused id must never
-        # silently become another standalone paid request.
         if consume is not None:
-            used = con.execute(
-                "DELETE FROM illustration_holds WHERE id=? AND provider=?",
-                (consume, provider),
+            sql = (
+                "DELETE FROM paint_holds WHERE id=? AND provider=?"
+                if paint
+                else "DELETE FROM illustration_holds WHERE id=? AND provider=?"
             )
-            if used.rowcount != 1:
-                raise HTTPException(409, "插画预留已失效或已使用，本次未调用模型。")
-        pending = con.execute(
-            "SELECT count(*) FROM illustration_holds WHERE provider=?", (provider,)
-        ).fetchone()[0]
-        needed = 2 if reserve else 1
-        if LIMIT and sum(row.values()) + pending + needed > LIMIT:
-            raise HTTPException(
-                429,
-                "两步生成需要 2 次可用额度，今日剩余次数不足，未调用模型。"
-                if reserve
-                else "今日剩余次数不足或已被其他任务预留。可继续使用本地模式。",
-            )
-        cost = estimate(provider, row)
-        if cost["budget"] > 0:
-            if min(cost["vision"], cost["image"]) <= 0:
-                raise HTTPException(400, "启用预算后请先配置两种任务的单次估价。")
-            projected = cost["spent"] + pending * cost["image"] + needed * cost[kind]
-            if projected > cost["budget"]:
-                raise HTTPException(
-                    429,
-                    "今日预算不足以完成两次绘图，未调用模型。"
-                    if reserve
-                    else "预计超过本服务商今日预算，已暂停新请求。",
-                )
+            if con.execute(sql, (consume, provider)).rowcount != 1:
+                raise HTTPException(409, "绘制预留已失效或已使用，本次未调用模型。")
+        message = ""
         if reserve:
-            con.execute(
-                "INSERT INTO illustration_holds VALUES(?,?,?)",
-                (reserve, provider, int(time()) + HOLD_SECONDS),
-            )
+            # A rejected capacity check rolls back the hold and any accounting.
+            if paint_provider:
+                con.execute(
+                    "INSERT INTO paint_holds VALUES(?,?,?)",
+                    (reserve, paint_provider, int(time()) + HOLD_SECONDS),
+                )
+                message = "分析与转绘未启动。"
+                if paint_provider != provider:
+                    _check_capacity(
+                        con,
+                        paint_provider,
+                        _usage(con, day, paint_provider),
+                        None,
+                        message,
+                    )
+            else:
+                con.execute(
+                    "INSERT INTO illustration_holds VALUES(?,?,?)",
+                    (reserve, provider, int(time()) + HOLD_SECONDS),
+                )
+                message = "两步生成需要 2 次可用额度，未调用模型。"
+        _check_capacity(con, provider, row, kind, message)
         con.execute(
             "INSERT INTO calls VALUES(?,?,?,1) ON CONFLICT DO UPDATE SET n=n+1",
-            (*key, kind),
+            (day, provider, kind),
         )
         row[kind] += 1
         return row
@@ -215,7 +250,9 @@ def photo(data):
 
 @app.post("/api/analyze")
 async def analyze(
+    response: Response,
     file: Annotated[bytes, File()],
+    paint_provider: Annotated[Provider | None, Form()] = None,
     provider: Annotated[Literal["local"] | Provider, Form()] = "local",
 ):
     im = photo(file)
@@ -224,8 +261,19 @@ async def analyze(
     model = "本地光色与构图"
     if provider != "local":
         cfg = providers.selected(provider)
-        counts(provider, "vision")
-        tags, focus = await providers.analyze(provider, cfg, im)
+        reservation = None
+        if paint_provider:
+            providers.selected(paint_provider)
+            reservation = uuid4().hex
+        counts(provider, "vision", reserve=reservation, paint_provider=paint_provider)
+        try:
+            tags, focus = await providers.analyze(provider, cfg, im)
+            if reservation:
+                response.headers["X-Paint-Reservation"] = reservation
+        except BaseException:
+            if reservation:
+                release_hold(reservation, paint=True)
+            raise
         model = cfg["vision"]
     return {
         "features": v,
@@ -328,11 +376,12 @@ async def paint(
     work_id: Annotated[int, Form()],
     style: Annotated[str, Form()],
     controls: BrushSettings,
+    reservation: Annotated[str | None, Form()] = None,
 ):
     cfg = providers.selected(provider)
     work = reference(work_id, style)
     im = photo(file)
-    counts(provider, "image")
+    counts(provider, "image", consume=reservation, paint=True)
     if provider == "deepseek":
         guide = await providers.paint_guide(cfg, im, work, style, controls)
         return {"guide": guide, "model": cfg["image"]}
@@ -361,6 +410,12 @@ async def start_pair(
         # Also release on cancellation or when the image fails validation.
         release_hold(reservation)
         raise
+
+
+@app.post("/api/cancel-paint")
+def cancel_paint(reservation: Annotated[str, Form()]):
+    release_hold(reservation, paint=True)
+    return Response(status_code=204)
 
 
 @app.post("/api/cancel-illustration")
@@ -401,7 +456,12 @@ def checked_image(im, output, *, illustration=False):
             )
     except (OSError, KeyError, ValueError, Image.DecompressionBombError, SyntaxError):
         raise HTTPException(502, "服务返回了损坏的图像，已保留上一版。")
-    return Response(output, media_type=mime)
+    response = Response(output, media_type=mime)
+    if not illustration:
+        # The rendered artwork has its own coordinate space. Never project
+        # a photograph's selected rectangle onto a recomposed painting.
+        response.headers["X-Painting-Focus"] = json.dumps(local_focus(returned))
+    return response
 
 
 if (ROOT / "out/index.html").is_file():

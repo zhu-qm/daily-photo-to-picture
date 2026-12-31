@@ -141,7 +141,21 @@ function FocusEditor({
               x < draft[2] &&
               y > draft[1] &&
               y < draft[3];
-            const corner = (e.target as HTMLElement).dataset.corner;
+            // The four 24px handles can overlap on a small phone selection.
+            // Reserve its centre for moving and choose the nearest corner
+            // elsewhere, regardless of which overlapping handle is on top.
+            let corner = (e.target as HTMLElement).dataset.corner;
+            if (corner && draft) {
+              const bounds = e.currentTarget.getBoundingClientRect();
+              const tiny = w * bounds.width < 24 || h * bounds.height < 24;
+              if (tiny)
+                corner =
+                  moving &&
+                  Math.abs(x - cx) < w * 0.33 &&
+                  Math.abs(y - cy) < h * 0.33
+                    ? undefined
+                    : (y < cy ? "n" : "s") + (x < cx ? "w" : "e");
+            }
             drag.current = {
               id: e.pointerId,
               start,

@@ -62,7 +62,18 @@ function ground(
   for (let p = 0; p < n; p++) {
     const x = p % w,
       y = Math.floor(p / w);
-    if (y === 0 || ((x === 0 || x === w - 1) && y < h * (scene ? 0.19 : 0.6)))
+    // An object can continue past the frame. Seed background expansion
+    // outside the selection, with one extra cell for downsampling bleed.
+    const marked =
+      region &&
+      x + 2 >= w * region[0] &&
+      x - 1 <= w * region[2] &&
+      y + 2 >= h * region[1] &&
+      y - 1 <= h * region[3];
+    if (
+      !marked &&
+      (y === 0 || ((x === 0 || x === w - 1) && y < h * (scene ? 0.19 : 0.6)))
+    )
       cost[p] = 0;
     if (x > 0) horizontal[p] = step(p, p - 1);
     if (y > 0) vertical[p] = step(p, p - w);
@@ -108,9 +119,20 @@ function ground(
     }
   }
   // If there is too little evidence for a silhouette, keep the whole scene.
-  let coverage = 0;
-  for (const a of keep) coverage += a;
-  if (coverage < n * 0.12) keep.fill(1);
+  let coverage = 0,
+    supported = 0;
+  for (let p = 0; p < n; p++) {
+    coverage += keep[p];
+    if (
+      region &&
+      keep[p] > 0.65 &&
+      attention(region, ((p % w) + 0.5) / w, (Math.floor(p / w) + 0.5) / h) >
+        0.5
+    )
+      supported++;
+  }
+  // A small, deliberately selected object can be the entire foreground.
+  if (coverage < n * 0.12 && supported < 3) keep.fill(1);
   return { keep, w, h };
 }
 

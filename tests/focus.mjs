@@ -102,6 +102,33 @@ export async function verifyFocus(browser, base, dir) {
     const before = await poster();
     await page.setViewportSize({ width: 320, height: 710 });
     const mobile = await open();
+    // A 15px square is smaller than each handle's touch target.
+    const startX = mobile.x + mobile.width / 2,
+      startY = mobile.y + mobile.height / 2;
+    await page.mouse.move(startX, startY);
+    await page.mouse.down();
+    await page.mouse.move(startX + 15, startY + 15, { steps: 3 });
+    await page.mouse.up();
+    const tiny = await box.boundingBox();
+    const centerX = tiny.x + tiny.width / 2,
+      centerY = tiny.y + tiny.height / 2;
+    const touch = await page.context().newCDPSession(page);
+    for (const offset of [0, 10, 20, 30, 40]) {
+      await touch.send("Input.dispatchTouchEvent", {
+        type: offset === 0 ? "touchStart" : "touchMove",
+        touchPoints: [{ x: centerX + offset, y: centerY + offset }],
+      });
+    }
+    await touch.send("Input.dispatchTouchEvent", {
+      type: "touchEnd",
+      touchPoints: [],
+    });
+    await touch.detach();
+    const moved = await box.boundingBox();
+    for (const key of ["width", "height"])
+      assert.ok(Math.abs(moved[key] - tiny[key]) < 1);
+    for (const key of ["x", "y"])
+      assert.ok(Math.abs(moved[key] - tiny[key] - 40) < 1);
     await page.touchscreen.tap(mobile.x + 7, mobile.y + 10);
     const marked = await box.boundingBox();
     assert.ok(
@@ -132,6 +159,35 @@ export async function verifyFocus(browser, base, dir) {
     assert.deepEqual(await poster(), before);
     await click("查看画作");
     assert.match(await button("调整主体").innerText(), /自动/);
+    // Reopen a legacy local poster with a selection. The rebuilt draft
+    // must be independently saveable and the old record must survive.
+    await page.evaluate(async () => {
+      const db = await new Promise((resolve) => {
+        const req = indexedDB.open("daily-art");
+        req.onsuccess = () => resolve(req.result);
+      });
+      await new Promise((resolve, reject) => {
+        const t = db.transaction("works", "readwrite");
+        const works = t.objectStore("works"),
+          req = works.getAll();
+        req.onsuccess = () => {
+          const entry = req.result.find((e) => e.illustration);
+          entry.illustration.version = 4;
+          works.put(entry);
+        };
+        t.oncomplete = resolve;
+        t.onabort = reject;
+      });
+      db.close();
+    });
+    await click("我的画廊");
+    await page.locator(".thumb").first().click();
+    assert.deepEqual(await poster(), after);
+    await click("保存到画廊");
+    await button("已保存").waitFor();
+    await click("我的画廊");
+    await page.locator(".thumb").nth(2).waitFor();
+    assert.equal(await page.locator(".thumb").count(), 3);
     assert.deepEqual(errors, []);
     console.log(
       "Subject selection, touch, keyboard, gallery restore and poster halves passed",

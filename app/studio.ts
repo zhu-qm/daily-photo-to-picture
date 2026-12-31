@@ -101,6 +101,7 @@ export function regionWeight(region: SubjectRegion, x: number, y: number) {
 export type PaintControls = { expression: number; fidelity: number };
 export const defaultControls: PaintControls = { expression: 60, fidelity: 75 };
 export type Painting = {
+  focus?: [number, number];
   region?: SubjectRegion;
   controls?: PaintControls;
   image: Blob;

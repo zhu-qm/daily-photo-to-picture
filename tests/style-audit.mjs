@@ -59,12 +59,15 @@ try {
   const coverage = await page.evaluate(async () => {
     const { illustrate } = window.modules["./vignette"];
     const results = [];
-    for (const [x, y, r, weak] of [
+    for (const [x, y, r, weak, edge] of [
       [130, 144, 40],
       [590, 144, 40],
       [55, 44, 19],
       [662, 43, 13],
       [132, 95, 35, true],
+      [214, 44, 44, false, true],
+      [44, 89, 44, false, true],
+      [676, 89, 44, false, true],
     ]) {
       const canvas = document.createElement("canvas");
       canvas.width = 720;
@@ -76,7 +79,8 @@ try {
       g.fillRect(0, 300, 720, 180);
       g.fillStyle = "#cc3a14";
       g.beginPath();
-      g.arc(x, y, r, 0, 2 * Math.PI);
+      if (edge) g.rect(x - r, y - r, 2 * r, 2 * r);
+      else g.arc(x, y, r, 0, 2 * Math.PI);
       g.fill();
       const input = await new Promise((ok) => canvas.toBlob(ok));
       // In this extra scene the painting has a red mark to measure, but
@@ -99,6 +103,7 @@ try {
             : [(x - r) / 720, (y - r) / 480, (x + r) / 720, (y + r) / 480],
         ],
       ]) {
+        if (edge && !region) continue;
         const result = await illustrate(
           input,
           "watercolor",
@@ -128,7 +133,7 @@ try {
           focus,
           region,
           weak,
-          visible: red / (Math.PI * r * r),
+          visible: red / ((edge ? 4 : Math.PI) * r * r),
           opaqueSky: sky / (720 * 300),
         });
       }

@@ -33,10 +33,17 @@ export async function verifyDeepSeek(browser, base, dir) {
     }
     if (!field(route.request(), "deepseek") || !local) return route.abort();
     analyses++;
+    const combined = route
+      .request()
+      .postDataBuffer()
+      .includes(Buffer.from('name="paint_provider"\r\n\r\ndeepseek'));
+    assert.equal(combined, analyses !== 2);
     return route.fulfill({
+      headers: combined ? { "X-Paint-Reservation": "test-plan" } : {},
       json: {
         ...local,
         provider: "deepseek",
+        focus: [0.12, 0.18],
         model: "deepseek-flash",
         tags: ["湖水", "远山", "山峰", "自然", "宁静"],
       },
@@ -51,6 +58,13 @@ export async function verifyDeepSeek(browser, base, dir) {
         .includes(Buffer.from('name="fidelity"\r\n\r\n80\r\n')),
     );
     plans++;
+    assert.equal(
+      route
+        .request()
+        .postDataBuffer()
+        .includes(Buffer.from('name="reservation"\r\n\r\ntest-plan')),
+      plans === 1,
+    );
     if (plans === 3)
       return route.fulfill({
         status: 502,
@@ -134,11 +148,66 @@ export async function verifyDeepSeek(browser, base, dir) {
     await click("完成");
     await click("生活海报");
     await click("示例 · 湖光山色");
+    // Keep the subject label fixed and isolate the new automatic focus.
+    const getPoster = async () => {
+      await page.locator(".poster-controls .primary:enabled").waitFor();
+      return page.locator(".poster-preview img").evaluate(async (img) => {
+        await img.decode();
+        const c = document.createElement("canvas");
+        c.width = 900;
+        c.height = 1200;
+        const g = c.getContext("2d");
+        g.drawImage(img, 0, 0);
+        return g.getImageData(0, 600, 900, 600).data.reduce((s, v) => s + v, 0);
+      });
+    };
+    await page.getByLabel("自动题字").selectOption("none");
+    const previous = await getPoster();
     await click("DeepSeek 分析原照并重新选诗 · 1 次");
+    await page.locator(".wait").waitFor({ state: "hidden" });
+    assert.match(
+      await page.locator(".focus-control").innerText(),
+      /自动.*左上/,
+    );
+    const updated = await getPoster();
+    assert.notEqual(previous, updated);
+    await click("调整主体");
+    await page.locator(".focus-image").click();
+    await click("应用选区");
+    await getPoster();
+    await click("调整主体");
+    await click("恢复自动");
+    await click("应用选区");
+    assert.equal(await getPoster(), updated);
+    await page.getByLabel("自动题字").selectOption("auto");
     await page.locator(".wait").waitFor({ state: "hidden" });
     await page.locator(".verse").getByText("山居秋暝").waitFor();
     assert.deepEqual([analyses, plans], [2, 3]);
     await verifyCloudGallery(browser, base, page);
+    // Fail after the joint check but before dispatching the image call.
+    await click("日常入画首页");
+    await click("艺术转绘");
+    await click("示例 · 猫");
+    await page.locator(".controls .primary:enabled").waitFor();
+    await page.getByLabel("转绘模型").selectOption("deepseek");
+    let cancelled = 0;
+    await page.route("**/api/cancel-paint", (route) => {
+      cancelled++;
+      assert.ok(
+        route.request().postDataBuffer().includes(Buffer.from("test-plan")),
+      );
+      return route.fulfill({ status: 204 });
+    });
+    await page.route("**/api/recommend", (route) =>
+      route.fulfill({ status: 503, json: { detail: "匹配测试中断" } }),
+    );
+    await click("DeepSeek 指导习作");
+    await page
+      .locator(".error")
+      .getByText(/匹配测试中断/)
+      .waitFor();
+    await page.locator(".wait").waitFor({ state: "hidden" });
+    assert.deepEqual([analyses, plans, cancelled], [3, 3, 1]);
     assert.deepEqual(errors, []);
     console.log(
       "DeepSeek: selection, two palettes, failure, history and poster verified with simulated cloud responses.",

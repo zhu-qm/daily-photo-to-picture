@@ -12,12 +12,13 @@ export async function verifyPainting(browser, base, dir) {
   const errors = [];
   const expression = page.getByRole("slider", { name: "转绘强度" });
   const fidelity = page.getByRole("slider", { name: "主体保真度" });
-  const checkControls = (body) => {
+  const checkControls = (body, expectsRegion = true) => {
     assert.ok(body.includes(Buffer.from('name="expression"\r\n\r\n85\r\n')));
     assert.ok(body.includes(Buffer.from('name="fidelity"\r\n\r\n90\r\n')));
     const coordinates = body
       .toString("latin1")
       .match(/name="region"\r\n\r\n(\[.*?\])/);
+    if (!expectsRegion) return assert.equal(coordinates, null);
     assert.ok(coordinates);
     const area = JSON.parse(coordinates[1]);
     assert.ok(
@@ -74,14 +75,17 @@ export async function verifyPainting(browser, base, dir) {
     edits++;
     return route.fulfill({
       contentType: "image/png",
-      headers: pair ? { "X-Illustration-Reservation": "hold-" + edits } : {},
+      headers: {
+        "X-Painting-Focus": "[0.89,0.1]",
+        ...(pair ? { "X-Illustration-Reservation": "hold-" + edits } : {}),
+      },
       path: "public/samples/street-impasto.png",
     });
   });
   // A stand-in with a white surround exercises paper removal without a paid request.
   await page.route("**/api/illustrate", async (route) => {
     const bytes = route.request().postDataBuffer();
-    checkControls(bytes);
+    checkControls(bytes, illustrations < 2);
     assert.ok(
       bytes.includes(readFileSync("public/samples/street-impasto.png")),
     );
@@ -268,6 +272,16 @@ export async function verifyPainting(browser, base, dir) {
     assert.deepEqual(edited[0], local[0]);
     assert.notDeepEqual(edited[1], local[1]);
     assert.equal(illustrations, 0);
+    // The image model recomposed the scene. The recovered work has its own
+    // focus, and a fresh selection on that painting is still respected.
+    assert.match(
+      await page.locator(".focus-control").innerText(),
+      /自动.*右上/,
+    );
+    await click("调整主体");
+    await page.locator(".focus-dot").waitFor();
+    await page.locator(".focus-image").click();
+    await click("应用选区");
     await page.getByLabel("海报题字").fill("No. 17");
     const lettered = await posterPixels();
     await click("用 OpenAI 重新画插画");
@@ -344,6 +358,10 @@ export async function verifyPainting(browser, base, dir) {
     assert.deepEqual(fromPair[0], beforePair[0]);
     assert.notDeepEqual(fromPair[1], beforePair[1]);
     await reopenPoster("岸边\nNo. 25", fromPair, true);
+    assert.match(
+      await page.locator(".focus-control").innerText(),
+      /自动.*右上/,
+    );
     assert.equal(
       await page.getByRole("slider", { name: "插画大小" }).inputValue(),
       "0.85",

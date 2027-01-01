@@ -8,7 +8,7 @@ from PIL import Image
 from .catalog import STYLES
 
 IMPASTO = (
-    "十九世纪末印象派外光油画，现场直接画法。先在暖灰亚麻布上铺大块冷暖底色，"
+    "厚涂油画，采用现场直接画法。先在暖灰亚麻布上铺大块冷暖底色，"
     "再用饱蘸两色的平头猪鬃笔湿画湿，粗细、长短、压力随机随形。厚颜料相互挤压，"
     "高光处有刮刀拖过的断边、笔腹压平的色片和收笔时微微隆起的油彩脊。暗部薄，亮部厚。"
     "形体在缩略图里也应由大胆、有方向的色块组成。保留安静的大色面，只在视觉中心落少量锐利亮笔。"
@@ -153,6 +153,24 @@ class PaintControls:
 DEFAULT_CONTROLS = PaintControls()
 
 
+def brush_direction(work, style, *, miniature=False):
+    method = work.get("brushwork") if work else None
+    if not method:
+        return ""
+    # Keep subject matter out of the poster. Only the finished picture supplies it.
+    emphasis = (
+        "把输入画作的关键笔势浓缩到几组笔画，避开五官与支撑轮廓。"
+        if miniature
+        else "先看原作中一组主笔如何起落，再看相邻两组怎样换向、虚实相接。用这些规律组织眼前物体。"
+    )
+    medium = "用厚颜料保留这种节奏，暗薄亮厚。" if style == "impasto" else ""
+    return (
+        f"本次用笔取法{work['author']}，采用{method['label']}。"
+        f"{emphasis}{method['instruction']}{medium}"
+        "在所选媒材内优先遵循这幅原作的具体用笔，按主体结构换向，避免全幅重复同一种笔印。"
+    )
+
+
 def art_direction(work, style, controls=DEFAULT_CONTROLS):
     parts = []
     if work:
@@ -165,7 +183,10 @@ def art_direction(work, style, controls=DEFAULT_CONTROLS):
         )
     if style in STYLES:
         parts.append(STYLES[style][0] + "。" + STYLES[style][2])
-    parts.extend((COMPOSITION[style][0], MEDIA[style], controls.brief()))
+    parts.extend((COMPOSITION[style][0], MEDIA[style]))
+    if direction := brush_direction(work, style):
+        parts.append(direction)
+    parts.append(controls.brief())
     return "\n".join(parts)
 
 
@@ -192,7 +213,7 @@ def repaint_prompt(work, style, controls=DEFAULT_CONTROLS):
     )
 
 
-def illustration_prompt(style, controls=DEFAULT_CONTROLS):
+def illustration_prompt(style, controls=DEFAULT_CONTROLS, work=None):
     return (
         "输入图是已经转绘完成的作品。只画一幅可以独立印在书页上的小插画，背景为纯白色。"
         "先辨认最具识别性的主体轮廓、关键动作、姿态、视角，以及多个元素之间的大小、距离和遮挡。"
@@ -205,6 +226,7 @@ def illustration_prompt(style, controls=DEFAULT_CONTROLS):
         "重新起稿，把主体与承托物组织成独立小构图。舍去原画中不影响辨识的远景、肌理和装饰。"
         "禁止沿用原画像素、抠图、描边滤镜、缩印全图。按书页实际小尺寸设计笔法。"
         + COMPOSITION[style][1]
+        + brush_direction(work, style, miniature=True)
         + controls.brief()
         + "主体居中，四边至少留出百分之十五纯白空隙，轮廓自然收住。不要把输入缩成矩形或裁成形状，"
         "禁止整幅场景照片、画框、背景色块、文字、数字、签名、阴影、纸张纹理或上下排版。"

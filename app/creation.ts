@@ -87,10 +87,15 @@ export async function drawIllustration(
   source: Blob,
   style: string,
   values: PaintControls,
-  options: { region?: SubjectRegion; reservation?: string },
+  options: {
+    region?: SubjectRegion;
+    reservation?: string;
+    workId?: number | null;
+  },
 ) {
   const body = new FormData();
   body.append("file", source, "painting");
+  if (options.workId) body.append("work_id", String(options.workId));
   if (options.reservation) body.append("reservation", options.reservation);
   body.append("style", style);
   addControls(body, values, options.region);

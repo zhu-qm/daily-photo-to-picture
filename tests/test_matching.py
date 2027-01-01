@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from server import main, matching, scenes, semantic
+from server.brushwork import METHODS, SCHOOLS, profile
 from server.catalog import INDEX, ROOT, compatible
 from server.collect_art import API, stage
 from server.index_art import build
@@ -33,6 +34,11 @@ class Matching(unittest.TestCase):
                     max(abs(a - b) for a, b in zip(ref[key], index[digest][key])), 2
                 )
             self.assertTrue(1 <= len(ref["palette"]) <= 6)
+            for key in ("fine", "coherence"):
+                self.assertTrue(0 <= ref["marks"][key] <= 1)
+                self.assertAlmostEqual(
+                    ref["marks"][key], index[digest]["marks"][key], delta=0.02
+                )
         self.assertEqual(set(matching.SUBJECTS), set(matching.SCENE_TERMS))
         self.assertTrue(set(scenes.GROUPS) <= set(matching.SUBJECTS))
         for work, _ in main.collection:
@@ -52,6 +58,36 @@ class Matching(unittest.TestCase):
             hashlib.sha256(scenes.MODEL.read_bytes()).hexdigest(),
             "cc028fe6cae7bc11a4ff53cfc9b79c920e8be65ce33a904ec3e2a8f66d77f95f",
         )
+
+    def test_methods_follow_artist_and_medium(self):
+        works = main.catalog()["works"]
+        expected = {(w["style"], w["artistId"]) for w in works}
+        self.assertEqual(
+            {(s, a) for s, group in SCHOOLS.items() for a in group}, expected
+        )
+        self.assertEqual(
+            set(METHODS), {key for group in SCHOOLS.values() for key in group.values()}
+        )
+        by_id = {w["id"]: w for w in works}
+        for w, features in main.collection:
+            choice = by_id[w["id"]]
+            self.assertEqual(choice["palette"], features["palette"])
+            self.assertEqual(choice["impasto"], compatible("impasto", w))
+            method = choice["brushwork"]
+            self.assertTrue(method["label"] and method["instruction"])
+            for multiplier in ("length", "width", "spacing", "load"):
+                self.assertTrue(0.4 < method[multiplier] < 2)
+
+        # Same painter across media, peers in the same movement and two
+        # works by one painter must each respond to different evidence.
+        def hand(number):
+            return by_id[number]["brushwork"]
+
+        self.assertNotEqual(hand(436535)["motion"], hand(336318)["motion"])
+        self.assertNotEqual(hand(436535)["motion"], hand(135185)["motion"])
+        self.assertNotEqual(hand(136510)["length"], hand(125234)["length"])
+        self.assertIsNone(profile({"style": "retro", "artistId": "new"}, {}))
+        self.assertEqual(profile(by_id[136510], {})["length"], METHODS["light"].length)
 
     def test_embeddings_and_top_three(self):
         photo = matching.sanitized((ROOT / "public/samples/cat.jpg").read_bytes())

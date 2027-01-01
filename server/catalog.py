@@ -5,6 +5,8 @@ import json
 import sqlite3
 from pathlib import Path
 
+from .brushwork import profile
+
 ROOT = Path(__file__).resolve().parents[1]
 ART = ROOT / "public" / "art"
 INDEX = ROOT / "server" / "art-features.json"
@@ -538,6 +540,7 @@ def catalog_db(poems, feature):
     for work in artworks():
         path = ART / f"{work['id']}.jpg"
         v = index.get(hashlib.sha256(path.read_bytes()).hexdigest()) or feature(path)
+        work["brushwork"] = profile(work, v)
         db.execute(
             "INSERT INTO works VALUES (?,?,?,?)",
             (work["id"], work["style"], json.dumps(work), json.dumps(v)),

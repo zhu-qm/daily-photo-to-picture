@@ -5,6 +5,7 @@ import json
 
 from PIL import Image
 
+from .brushwork import measure
 from .catalog import ART, INDEX, NOTES, artworks
 from .matching import visual
 from .semantic import encode
@@ -23,14 +24,15 @@ def build(*, embeddings=False):
             raise ValueError(f"Check the source, checksum and license of {number}")
         seen.add(number)
         index[digest] = visual(path)
-        if embeddings:
-            with Image.open(path) as im:
+        with Image.open(path) as im:
+            index[digest]["marks"] = measure(im)
+            if embeddings:
                 code = encode(im)
-            if not code:
-                raise RuntimeError(
-                    f"Cannot encode {number}. The existing index is unchanged."
-                )
-            index[digest]["siglip2"] = code
+                if not code:
+                    raise RuntimeError(
+                        f"Cannot encode {number}. The existing index is unchanged."
+                    )
+                index[digest]["siglip2"] = code
     if seen != NOTES.keys():
         raise ValueError("Missing or unreferenced catalogue notes")
     return index

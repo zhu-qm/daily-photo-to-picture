@@ -1,62 +1,17 @@
 // Run against a local studio. Exercise the actual browser drawing functions,
 // never send test photographs to an image or vision provider.
-import { chromium } from "playwright-core";
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { startBrowser, loadRenderer } from "./renderer.mjs";
+import { writeFileSync, mkdirSync } from "node:fs";
 import assert from "node:assert/strict";
-import ts from "typescript";
 const testFeedback = process.argv.includes("--feedback");
 const dir =
   process.env.AUDIT_DIR ||
   (testFeedback ? ".cache/feedback-audit" : ".cache/audit");
 const base = process.env.STUDIO_URL || "http://127.0.0.1:8766";
-const executablePath =
-  process.env.CHROME_PATH ||
-  [
-    "C:/Program Files/Google/Chrome/Application/chrome.exe",
-    "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
-    "/usr/bin/chromium",
-    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-  ].find(existsSync);
-const browser = await chromium.launch({ executablePath, headless: true });
+const browser = await startBrowser();
 mkdirSync(dir, { recursive: true });
 try {
-  const page = await browser.newPage();
-  await page.route("**/*", (route) => {
-    const url = new URL(route.request().url());
-    if (
-      url.origin === new URL(base).origin &&
-      (/^\/api\/(catalog|analyze|recommend)$/.test(url.pathname) ||
-        url.pathname.startsWith("/samples/") ||
-        url.pathname.startsWith("/art/"))
-    )
-      return route.continue();
-    return route.abort();
-  });
-  await page.goto(base + "/api/catalog");
-  await page.evaluate(() => {
-    window.modules = { idb: {} };
-    window.require = (key) => window.modules[key];
-  });
-  for (const module of [
-    "studio",
-    "drawing",
-    "composition",
-    "pigment",
-    "vignette",
-  ]) {
-    const path = (process.env.AUDIT_SRC || "app") + "/" + module + ".ts";
-    if (!existsSync(path)) continue;
-    const js = ts.transpileModule(readFileSync(path, "utf8"), {
-      compilerOptions: {
-        target: ts.ScriptTarget.ES2020,
-        module: ts.ModuleKind.CommonJS,
-      },
-    }).outputText;
-    await page.addScriptTag({
-      content:
-        "((exports)=>{" + js + "})(window.modules['./" + module + "']={})",
-    });
-  }
+  const page = await loadRenderer(browser, base);
   // Disconnected subjects in a clear sky, deliberately outside the centre
   // strip. Check the final trimmed PNG, including opacity at the perimeter.
   const coverage = await page.evaluate(async () => {
@@ -235,10 +190,11 @@ try {
       )
         continue;
       const match = matches[i];
+      const hand = catalog.works.find((w) => w.id === match.id)?.brushwork;
       assert.equal(match.style, id);
       if (testControls) {
         const checks = await page.evaluate(
-          async ({ subject, match, testFeedback }) => {
+          async ({ subject, match, testFeedback, hand }) => {
             const { study } = window.modules["./pigment"];
             const { scale, makeBlob } = window.modules["./studio"];
             const base = await makeBlob(await scale(window.photo, 720));
@@ -273,6 +229,7 @@ try {
                 },
                 window.sampleFocus,
                 region,
+                hand,
               );
               const c = await scale(out, 720);
               images.push(c.toDataURL("image/jpeg", 0.95).split(",")[1]);
@@ -298,7 +255,7 @@ try {
                 };
             return { images, changes };
           },
-          { subject, match, testFeedback },
+          { subject, match, testFeedback, hand },
         );
         for (const [axis, difference] of Object.entries(checks.changes))
           assert.ok(
@@ -319,7 +276,7 @@ try {
         continue;
       }
       const pair = await page.evaluate(
-        async ({ subject, match }) => {
+        async ({ subject, match, hand }) => {
           const { study } = window.modules["./pigment"];
           const { illustrate } = window.modules["./vignette"];
           const painting = await study(
@@ -329,6 +286,8 @@ try {
             [subject],
             undefined,
             window.sampleFocus,
+            undefined,
+            hand,
           );
           const drawing = await illustrate(
             painting,
@@ -336,6 +295,8 @@ try {
             [subject],
             window.sampleFocus,
             window.photo,
+            undefined,
+            hand,
           );
           // A valid PNG can still be an empty or collapsed drawing. Check the
           // coarse structure within the pigment, excluding transparent paper.
@@ -375,7 +336,7 @@ try {
             });
           return { paint: await encode(painting), mini: await encode(drawing) };
         },
-        { subject, match },
+        { subject, match, hand },
       );
       for (const [key, b64] of Object.entries(pair)) {
         const bytes = Buffer.from(b64, "base64");

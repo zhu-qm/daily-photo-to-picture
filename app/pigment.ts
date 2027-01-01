@@ -10,6 +10,7 @@ import {
   type PaintGuide,
 } from "./studio";
 
+import { bearing, type Brushwork } from "./brushwork";
 import { blockIn, brushFlow } from "./composition";
 import { patches, penDrawing, printDrawing } from "./drawing";
 const clamp = (x: number, high = 1) => Math.max(0, Math.min(high, x));
@@ -33,6 +34,7 @@ export async function study(
   controls = defaultControls,
   automatic: [number, number] = [0.5, 0.5],
   region?: SubjectRegion,
+  hand?: Brushwork | null,
 ) {
   const focus = focusOf(region, automatic);
   // Derive the effective drawing settings anew for each render. Never move
@@ -52,6 +54,12 @@ export async function study(
     surface = canvas(w, h);
   const ctx = surface.getContext("2d")!;
   const style = match.style;
+  const motion = hand?.motion;
+  const soft = hand?.softness ?? 0.25;
+  const pressure = hand?.load ?? 1;
+  const chisel = motion === "plane" || motion === "facet" || motion === "tile";
+  const stipple = motion === "dot";
+  const curl = motion === "curl" || (!hand && style === "post");
   const ink = style === "ink",
     wash = style === "watercolor";
   const thick = style === "impasto";
@@ -85,6 +93,7 @@ export async function study(
   const tools = {
     ctx,
     source,
+    hand,
     style,
     size: Math.max(0.22, scaleFactor) * (emphasize ? 1.22 : 1),
     harmonize,
@@ -140,6 +149,7 @@ export async function study(
       ref = ramp[Math.round(lum)];
     const temperature =
       signed() *
+      (hand?.color ?? 1) *
       (style === "impression" ? 27 : oil ? 15 : ink ? 1 : 5) *
       (0.46 + 0.9 * expression) *
       (harmonize ? 0.35 : 1);
@@ -182,6 +192,13 @@ export async function study(
           c += expression * ((1 - z) * [-7, 0, -16][k] + z * [12, 5, -4][k]);
       }
       c += value + temperature * (1 - k);
+      // Mix neighbouring pigments on the brush before it touches the ground.
+      if (motion === "flick") c += (1 - z) * [0, 4, 16][k] + z * [4, 9, -3][k];
+      if (motion === "cross" && oil) c += (lum - c) * 0.18;
+      if (motion === "facet" && !wash)
+        c +=
+          (Math.round(lum / 28) * 28 - lum) * 0.7 + (z - 0.5) * [19, 4, -23][k];
+      if (motion === "glint" && lum > 195) c += (lum - 195) * 0.26;
       // Constrain the pigment mixtures before laying a single mark.
       if (harmonize) c += ((ink ? lum : ref[k]) - c) * (ink ? 0.14 : 0.23);
       color.push(clamp(c + (ref[k] - c) * tint, 255));
@@ -202,28 +219,54 @@ export async function study(
     width: number,
     color: number[],
     alpha: number,
+    character = 1,
   ) {
     const a = Math.cos(angle),
       b = Math.sin(angle);
     const half = len * 0.5,
       radius = width * 0.5;
-    const bend =
-      style === "post"
-        ? 0.72 * Math.cos((y * 8) / h - (x * 4) / w)
-        : signed() * (ink ? 0.7 : wash ? 0.25 : thick ? 0.07 : 0.28);
-    const taper = ink
-      ? 0.88
-      : wash
-        ? 0.82
-        : thick
-          ? 0.08 + random() * 0.18
-          : oil
-            ? 0.23 + random() * 0.33
-            : 0.44;
-    const skew = signed() * (thick ? 0.43 : 0.22),
-      dry = ink ? 0.39 : wash ? 0.05 : thick ? 0.075 : oil ? 0.14 : 0.06;
+    const bend = curl
+      ? (hand ? hand.bend * 0.45 : 0.72) * Math.cos((y * 8) / h - (x * 4) / w)
+      : signed() *
+        (ink ? 0.68 : wash ? 0.32 : thick ? 0.12 : 0.3) *
+        (hand?.bend ?? 1);
+    const taper = stipple
+      ? 0.96
+      : chisel
+        ? 0.06 + random() * 0.07
+        : curl && hand
+          ? 0.55
+          : ink
+            ? 0.88
+            : wash
+              ? 0.82
+              : thick
+                ? 0.08 + random() * 0.18
+                : oil
+                  ? 0.23 + random() * 0.33
+                  : 0.44;
+    const skew =
+        signed() * (stipple ? 0.05 : chisel ? 0.16 : thick ? 0.43 : 0.22),
+      dry =
+        motion === "dry"
+          ? 0.47
+          : ink
+            ? 0.26 + 0.2 * (1 - soft)
+            : wash
+              ? 0.11 * (1 - soft)
+              : thick
+                ? 0.075
+                : oil
+                  ? 0.14
+                  : 0.06;
     // A drying wash leaves a pigment rim. Wet joins have a wider, softer fringe.
-    const wet = wash && width > 8 && random() < (emphasize ? 0.49 : 0.76);
+    const wet =
+      wash &&
+      width > 8 &&
+      random() < (hand ? 0.19 + 0.8 * soft : 0.76) * (emphasize ? 0.68 : 1);
+    const feather = wet
+      ? radius * 0.69
+      : 0.72 + (hand && !thick ? radius * soft * soft * 0.53 * character : 0);
     const ripple = wash ? random() * 6 : 0;
     const n = Math.min(255, Math.max(4, Math.ceil(width)));
     let prev = random();
@@ -241,7 +284,8 @@ export async function study(
     const load =
       (0.65 + random() * 0.7) *
       Math.min(1, width / 8 + 0.24) *
-      (thick ? 0.39 + light(color) / 210 : 1);
+      (thick || (fine && pressure > 1.2) ? 0.39 + light(color) / 210 : 1) *
+      (1 + (pressure - 1) * character);
     const pigment = (random() - 0.5) * (oil ? 46 : fine ? 8 : 19);
     const dryInk = ink && width < 14;
     for (let yy = top; yy <= bottom; yy++) {
@@ -251,7 +295,8 @@ export async function study(
         if (Math.abs(u) > 1.22) continue;
         const pos = v + bend * (u * u - 0.35);
         const dist = Math.abs(pos);
-        let edge = 1 - taper * u * u - dist;
+        let edge = stipple ? 1 - u * u - pos * pos : 1 - taper * u * u - dist;
+        if (curl && hand) edge -= u * 0.21;
         if (wash)
           edge +=
             0.064 * Math.sin(11 * u + ripple) +
@@ -265,10 +310,10 @@ export async function study(
         const distance = Math.min(edge * radius, tip * half);
         const pool =
           wash && !wet ? Math.max(0, 1 - Math.abs(distance - 1.6) * 0.55) : 0;
-        const coverage =
-          alpha *
-          Math.min(1, distance / (wet ? radius * 0.69 : 0.72)) *
-          (1 + pool * 0.47);
+        const coverage = Math.min(
+          1,
+          alpha * Math.min(1, distance / feather) * (1 + pool * 0.47),
+        );
         const p = yy * w + xx,
           i = p * 4;
         const streak = wash
@@ -298,13 +343,15 @@ export async function study(
       ? [122, 55, 24, 11, 5]
       : thick
         ? [132, 74, 39, 18, 8]
-        : style === "post"
-          ? [78, 42, 22, 13, 7]
-          : oil
-            ? [77, 36, 15, 9, 5]
-            : style === "baroque"
-              ? [112, 58, 27, 14, 6]
-              : [94, 43, 17, 8, 4];
+        : stipple
+          ? [78, 38, 13, 8, 5]
+          : style === "post"
+            ? [78, 42, 22, 13, 7]
+            : oil
+              ? [77, 36, 15, 9, 5]
+              : style === "baroque"
+                ? [112, 58, 27, 14, 6]
+                : [94, 43, 17, 8, 4];
   if (face) widths.push(3);
   const direction = guide
     ? {
@@ -325,8 +372,14 @@ export async function study(
           ? 0.8 + expression * 0.48
           : 1.16 - 0.43 * fidelity + 0.19 * expression),
     );
+    // Start with continuous ground. Let the middle paint layers carry
+    // the individual gesture, then pull it back around small features.
+    const gesture = hand
+      ? (layer === 0 ? 0 : layer === 1 ? 0.6 : 1) * (0.72 + 0.4 * expression)
+      : 0;
     const step =
       size *
+      (1 + ((hand?.spacing ?? 1) - 1) * gesture) *
       (layer === 0
         ? 0.64
         : layer === 1
@@ -365,6 +418,15 @@ export async function study(
         priority * (0.7 + 0.3 * fidelity),
       );
       const accent = attention > 0.46 && layer >= 3;
+      // Vary mark size and density by whole planes. Quiet open areas keep
+      // the broad underpainting, transitions receive clusters of finer notes.
+      const open =
+        hand && !face && !stipple
+          ? clamp(1 - flow.detail[zone] * 1.55 - priority) *
+            (0.52 +
+              0.22 * Math.sin((19 * x) / w + (9 * y) / h) +
+              0.19 * Math.sin((13 * y) / h - (11 * x) / w))
+          : 0;
       if (wash && (L > 232 || (L > 193 && !accent && random() < 0.67)))
         continue;
       if (ink && L > 209 && layer < 3) continue;
@@ -410,8 +472,20 @@ export async function study(
                   : fine
                     ? 0.49
                     : 0.24;
-          const odds = layer === 2 ? fill : layer === 3 ? fill * 0.19 : 0;
-          if (strength < cutoff && random() > odds) continue;
+          const odds =
+            layer === 2
+              ? stipple
+                ? 1
+                : motion === "level"
+                  ? fill * 0.63
+                  : fill
+              : layer === 3
+                ? stipple
+                  ? 0.58
+                  : fill * 0.19
+                : 0;
+          if (strength < cutoff && random() > odds * (1 - open * 0.92))
+            continue;
           if (
             layer === 4 &&
             random() > (ink ? 0.42 : fine ? 0.54 : 0.27) + attention * 0.76
@@ -421,7 +495,7 @@ export async function study(
       }
       let angle = Math.atan2(gx, -gy);
       if (strength < 35) {
-        angle = direction ?? (ink ? -0.98 : match.id === 125234 ? 0 : -0.14);
+        angle = direction ?? (ink ? -0.98 : -0.14);
         angle += signed() * (ink ? 0.83 : 0.41);
       } else angle += signed() * (strength > 65 ? 0.1 : 0.29);
       // Follow the larger form through quiet passages. Fine edges retain
@@ -446,7 +520,7 @@ export async function study(
       } else if ((oil || wash) && water && y > 0.58 * h && strength < 36) {
         angle = signed() * 0.12;
       }
-      if (style === "post" && strength < (architecture ? 45 : 104))
+      if (!hand && style === "post" && strength < (architecture ? 45 : 104))
         angle =
           (direction ?? -0.24) +
           1.12 * Math.sin((7 * x) / w + (3 * y) / h) +
@@ -463,6 +537,25 @@ export async function study(
           (direction ?? -0.47) +
           0.38 * Math.sin((6 * x) / w - (5 * y) / h) +
           signed() * 0.21;
+      const character =
+        Math.min(1, gesture) * (accent ? 0.29 : face && layer >= 3 ? 0.36 : 1);
+      if (hand && character && strength < 96) {
+        const freedom =
+          (architecture && strength > 23 ? 0.18 : 1) *
+          (direction !== undefined ? 0.72 : 1) *
+          clamp((96 - strength) / 52);
+        angle = bearing(
+          hand.motion,
+          angle,
+          x / w,
+          y / h,
+          character * freedom,
+          signed(),
+          flow.angle[zone],
+          flow.coherence[zone],
+          water && y > 0.58 * h,
+        );
+      }
       const col = mix(data, p, L, strength);
       const isEdge = strength > 65 && layer > 0;
       let width = size * (0.89 + random() * 0.59) * (isEdge ? 0.72 : 1);
@@ -475,7 +568,7 @@ export async function study(
         len *= 0.92;
         width *= 1.13;
       }
-      if (style === "post") {
+      if (!hand && style === "post") {
         len *= 1.3;
         width *= 0.68;
       }
@@ -487,6 +580,16 @@ export async function study(
       }
       if (!face && style === "baroque" && L > 175 && layer > 1) width *= 1.38;
       if (wash && layer < 2) width *= 1.27;
+      if (hand && character) {
+        // Establish the mark before testing its reach against the silhouette.
+        const weight = character * (isEdge ? 0.63 : 1);
+        width *= 1 + weight * (hand.width - 1 + 0.43 * open);
+        len *= 1 + weight * (hand.length - 1 + 0.5 * open);
+        if (stipple && layer >= 2 && !accent)
+          len = width * (1.03 + random() * 0.44);
+        if (motion === "glint" && layer >= 3 && L > 190) len *= 0.53;
+        if (motion === "cross" && !isEdge) len *= 0.87 + (y / h) * 0.24;
+      }
       if (isEdge) {
         // Shorten a mark before it crosses a neighbouring silhouette.
         const dx = Math.cos(angle),
@@ -513,14 +616,61 @@ export async function study(
                 ? 0.49
                 : 0.68
               : 0.96;
-      dab(x, y, angle, len, width, col, alpha);
+      const deposit =
+        alpha * (1 + character * (pressure - 1) * (oil ? 0.41 : 0.55));
+      dab(x, y, angle, len, width, col, deposit, character);
+      // Pull a smaller related stroke alongside the first. Sample the same
+      // plane on both sides, so a bundle cannot jump across a strong edge.
+      if (
+        hand &&
+        (curl ||
+          motion === "facet" ||
+          motion === "dry" ||
+          (motion === "wash" && ink)) &&
+        layer >= 2 &&
+        layer <= 3 &&
+        !accent &&
+        strength < 57 &&
+        random() < 0.69
+      ) {
+        const off = (random() < 0.5 ? -1 : 1) * width * 0.61;
+        const u = x - off * Math.sin(angle),
+          v = y + off * Math.cos(angle);
+        if (Math.abs(lum[at(u, v)] - L) < 22) {
+          const delta =
+            (ink ? -40 : random() < 0.5 ? 26 : -21) * (harmonize ? 0.5 : 1);
+          const echo = col.map((z, k) =>
+            clamp(z + delta * (k === 2 ? 0.46 : 1), 255),
+          );
+          const moss = ink && motion === "wash";
+          dab(
+            u,
+            v,
+            angle + signed() * (curl ? 0.08 : 0.04),
+            len * (moss ? 0.24 : 0.82),
+            width * (curl ? 0.32 : 0.56),
+            echo,
+            deposit * 0.87,
+            character,
+          );
+        }
+      }
       // Break the local colour into paired notes. Keep these inside the
       // established planes so they do not move an eye or a roof line.
       if (
-        style === "impression" &&
+        (style === "impression" || stipple) &&
         layer === 2 &&
         strength < 75 &&
-        random() < 0.56
+        random() <
+          (motion === "flick"
+            ? 0.86
+            : motion === "cross"
+              ? 0.61
+              : stipple
+                ? 0.88
+                : hand
+                  ? 0.28
+                  : 0.56)
       ) {
         const warm = random() < 0.5;
         const echo = col.map(
@@ -531,9 +681,9 @@ export async function study(
         dab(
           x - offset * Math.sin(angle),
           y + offset * Math.cos(angle),
-          angle + signed() * 0.24,
-          len * 0.79,
-          width * 0.42,
+          angle + (motion === "cross" ? 1.31 : signed() * 0.24),
+          len * (stipple ? 0.68 : 0.79),
+          width * (stipple ? 0.73 : 0.42),
           echo,
           0.87,
         );
@@ -544,7 +694,7 @@ export async function study(
   // The last accents straddle a change of plane. Pick the lit or shaded
   // side of the edge, then pull a knife, pointed nib or dry brush along it.
   // Skip competing transitions (foliage, tiled walls, fur).
-  if (!face && (thick || ink || wash || fine)) {
+  if (!face && (thick || ink || wash || fine || (hand && oil && !stipple))) {
     const spacing = Math.max(2, 9 * scaleFactor);
     const field = patches(source, spacing * 0.6);
     const tone = (x: number, y: number) => field.lum[field.at(x, y)];
@@ -560,7 +710,8 @@ export async function study(
         if (gradient < (thick ? 27 : 38)) continue;
         const nx = gx / gradient,
           ny = gy / gradient;
-        const lightSide = thick || (fine && random() < 0.78);
+        const lightSide =
+          thick || (fine && random() < 0.78) || (oil && random() < 0.61);
         const reach = spacing * (lightSide ? 0.62 : -0.62);
         const px = x + reach * nx,
           py = y + reach * ny;
@@ -578,15 +729,25 @@ export async function study(
         const color = base.map((c) =>
           clamp(c + lift * (0.5 + expression * 0.75), 255),
         );
-        const thickness = thick ? 0.73 : wash ? 0.47 : ink ? 0.38 : 0.25;
+        const thickness = thick
+          ? 0.73
+          : wash
+            ? motion === "wash"
+              ? 0.73
+              : 0.45
+            : ink
+              ? 0.38
+              : oil
+                ? 0.48
+                : 0.25;
         dab(
           px,
           py,
           Math.atan2(nx, -ny),
-          half * 2,
+          half * (hand ? 1.85 * clamp(hand.length, 1.21) : 2),
           spacing * thickness,
           color,
-          thick ? 0.97 : 0.64,
+          thick ? 0.97 : wash && motion === "wash" ? 0.89 : 0.64,
         );
       }
   }

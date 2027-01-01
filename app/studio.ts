@@ -1,4 +1,5 @@
 import { openDB } from "idb";
+import type { Brushwork } from "./brushwork";
 
 export type Mode = "paint" | "poster";
 export const cloudProviders = ["openai", "deepseek"] as const;
@@ -33,6 +34,10 @@ export type Artwork = {
   link: string;
   src: string;
   brush: string;
+  artistId: string;
+  brushwork?: Brushwork | null;
+  palette: number[][];
+  impasto: boolean;
   bio: string;
   movement: string;
 };

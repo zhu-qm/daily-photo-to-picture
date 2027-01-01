@@ -1,3 +1,4 @@
+import type { Brushwork } from "./brushwork";
 import {
   canvas,
   regionWeight,
@@ -37,6 +38,7 @@ export function patches(source: HTMLCanvasElement, diameter: number) {
 }
 
 type Drawing = {
+  hand?: Brushwork | null;
   region?: SubjectRegion;
   ctx: CanvasRenderingContext2D;
   source: HTMLCanvasElement;
@@ -163,16 +165,26 @@ function keyLines(opts: Drawing) {
         0.52,
         (1.05 + random() * 1.17 + Math.min(n / 30, 1.44)) *
           size *
-          (0.8 + 0.55 * opts.expression),
+          (0.8 + 0.55 * opts.expression) *
+          (opts.hand?.width ?? 1),
       );
       ctx.globalAlpha = (level > 160 ? 0.53 : 0.94) * (0.77 + random() * 0.23);
-      const jitter = (0.6 + opts.expression) * size;
+      const jitter = (0.6 + opts.expression) * size * (opts.hand?.bend ?? 1);
       ctx.beginPath();
       ctx.moveTo(line[0][0], line[0][1]);
       for (let i = 1; i < n; i++) {
         const [x, y] = line[i],
           [px, py] = line[i - 1];
-        if (random() < (level > 160 ? 0.075 : 0.016)) ctx.moveTo(x, y);
+        if (
+          random() <
+          (level > 160 ? 0.075 : 0.016) *
+            (opts.hand?.motion === "dry"
+              ? 2.5
+              : opts.hand?.motion === "arc"
+                ? 0.34
+                : 1)
+        )
+          ctx.moveTo(x, y);
         else
           ctx.quadraticCurveTo(
             px + (random() - 0.5) * jitter,
@@ -219,7 +231,7 @@ function detailLines({ region, source, ctx, size }: Drawing) {
 // Steel nib. Let untouched paper supply all highlights. Clusters of parallel
 // curved marks turn with the local planes; a second pass crosses only shadows.
 export function penDrawing(opts: Drawing) {
-  const { ctx, source, size, random, ramp, guide } = opts;
+  const { ctx, source, size, random, ramp, guide, hand } = opts;
   const w = source.width,
     h = source.height;
   ctx.fillStyle = "#fcf8ea";
@@ -246,7 +258,10 @@ export function penDrawing(opts: Drawing) {
   for (let pass = 0; pass < 2; pass++) {
     const step = Math.max(
       2.7,
-      (pass ? 7.6 : 6.9) * size * (1.23 - 0.35 * opts.expression),
+      (pass ? 7.6 : 6.9) *
+        size *
+        (1.23 - 0.35 * opts.expression) *
+        (hand?.spacing ?? 1),
     );
     const pitch = step * 3.8;
     for (let y = 0; y < h + pitch; y += pitch)
@@ -268,7 +283,10 @@ export function penDrawing(opts: Drawing) {
             : slant + turn * 0.36) +
           (pass ? 1.37 : 0) +
           0.13 * (random() - 0.5);
-        const curvature = (random() - 0.5) * (opts.architecture ? 0.11 : 0.35);
+        const curvature =
+          (random() - 0.5) *
+          (opts.architecture ? 0.11 : 0.35) *
+          (hand?.bend ?? 1);
         for (let j = -2; j <= 2; j++) {
           const offset = (j + random() * 0.32) * step;
           const mx = cx - offset * Math.sin(a),
@@ -282,8 +300,16 @@ export function penDrawing(opts: Drawing) {
           const edge = Math.abs(gx) + Math.abs(gy);
           const length =
             pitch *
+            (hand?.length ?? 1) *
             (0.38 + random() * 0.48 + darkness * 0.33) *
             (edge > 78 ? 1 - 0.47 * opts.fidelity : 1);
+          if (hand?.motion === "cross" && random() < 0.22) {
+            ctx.beginPath();
+            ctx.arc(mx, my, size * (0.8 + darkness), 0, 2 * Math.PI);
+            ctx.fillStyle = ctx.strokeStyle;
+            ctx.fill();
+            continue;
+          }
           nib(
             ctx,
             mx,
@@ -292,7 +318,10 @@ export function penDrawing(opts: Drawing) {
             length,
             Math.max(
               0.42,
-              size * (0.93 + darkness * 1.55) * (0.66 + random() * 0.72),
+              size *
+                (0.93 + darkness * 1.55) *
+                (0.66 + random() * 0.72) *
+                (hand?.width ?? 1),
             ),
             curvature,
           );
@@ -396,7 +425,7 @@ export function plates(
 }
 
 export function printDrawing(opts: Drawing) {
-  const { ctx, source, style, size, random, ramp, guide, face } = opts;
+  const { ctx, source, style, size, random, ramp, guide, face, hand } = opts;
   const { width: w, height: h } = source;
   const retro = style === "retro",
     modern = style === "modern",
@@ -429,10 +458,12 @@ export function printDrawing(opts: Drawing) {
               "#faf1cf",
             ];
   const angular = modern || grid || facets;
+  const axes = hand ? hand.motion === "grid" : grid;
+  const curves = hand?.motion === "curve";
   const { expression, fidelity } = opts;
   const grouping = face
     ? 1.09 - 0.18 * fidelity
-    : 1.04 + 0.52 * expression - 0.62 * fidelity;
+    : (1.04 + 0.52 * expression - 0.62 * fidelity) * (hand?.spacing ?? 1);
   const field = patches(
     source,
     Math.max(1, size * (face ? 1.95 : grid ? 9 : angular ? 7 : 5.5) * grouping),
@@ -466,6 +497,7 @@ export function printDrawing(opts: Drawing) {
     (face ? 0.96 : grid ? 20 : facets ? 13 : modern ? 8 : retro ? 4 : 2.8) *
     (opts.architecture ? 0.72 : 1) *
     grouping *
+    (face ? 1 : (hand?.length ?? 1)) *
     (face ? 1 : 1.12 + expression * 0.35 - fidelity * 0.54);
   const levels = colors
     .slice(1)
@@ -477,29 +509,39 @@ export function printDrawing(opts: Drawing) {
     field,
     levels,
     tol,
-    grid && !face ? "grid" : angular ? "cut" : "curve",
+    axes && !face ? "grid" : curves ? "curve" : angular ? "cut" : "curve",
     (path, i) => {
       ctx.fillStyle = palette[i + 1];
       if (wood && i >= 2) {
         const wash = ctx.createLinearGradient(0, 0, 0, h * 0.63);
-        wash.addColorStop(0, palette[Math.max(1, i - 2)]);
+        wash.addColorStop(
+          0,
+          palette[Math.max(1, i - (hand && hand.softness < 0.4 ? 0 : 2))],
+        );
         wash.addColorStop(0.63, palette[i + 1]);
         ctx.fillStyle = wash;
       }
       ctx.fill(path, "evenodd");
       // Reserve the dark key block for the principal shapes. Stroking
       // every tonal step makes e.g. clouds look like a contour map.
-      if ((wood && (i === 0 || i === 2 || i === 4)) || (grid && i === 0)) {
+      if (
+        (wood && (i === 0 || i === 2 || i === 4)) ||
+        ((grid || axes) && i === 0)
+      ) {
         ctx.strokeStyle = palette[0];
         ctx.lineWidth = Math.max(
           0.67,
           size *
-            (grid ? 4.5 : i === 0 ? 3.9 : i === 2 ? 2.2 : 1.1) *
+            (grid || axes ? 4.5 : i === 0 ? 3.9 : i === 2 ? 2.2 : 1.1) *
+            (hand?.width ?? 1) *
             (0.68 + 0.65 * expression),
         );
         ctx.stroke(path);
       }
-      if ((retro && (i === 0 || i === 2)) || (modern && i % 2 === 0)) {
+      if (
+        (retro && (i === 0 || i === 2)) ||
+        (modern && !curves && i % 2 === 0)
+      ) {
         ctx.save();
         ctx.clip(path, "evenodd");
         ctx.globalAlpha = (modern ? 0.47 : 0.44) * (0.55 + 0.76 * expression);
@@ -511,9 +553,9 @@ export function printDrawing(opts: Drawing) {
         ctx.beginPath();
         for (let y = 0; y < h; y += step) {
           if (modern) {
-            ctx.lineWidth = 1.9 * size;
+            ctx.lineWidth = 1.9 * size * (hand?.width ?? 1);
             ctx.moveTo(0, y * 2);
-            ctx.lineTo(w, y * 2 - h);
+            ctx.lineTo(w, y * 2 - (axes ? 0 : h));
             continue;
           }
           for (let x = 0; x < w; x += step) {

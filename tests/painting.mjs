@@ -27,6 +27,7 @@ export async function verifyPainting(browser, base, dir) {
       ),
     );
   };
+  let editedReference;
   let edits = 0;
   let illustrations = 0;
   let blockPair = true;
@@ -72,6 +73,9 @@ export async function verifyPainting(browser, base, dir) {
       assert.ok(
         body.includes(Buffer.from('name="provider"\r\n\r\nopenai\r\n')),
       );
+    editedReference = body
+      .toString("latin1")
+      .match(/name="work_id"\r\n\r\n(\d+)/)[1];
     edits++;
     return route.fulfill({
       contentType: "image/png",
@@ -86,6 +90,12 @@ export async function verifyPainting(browser, base, dir) {
   await page.route("**/api/illustrate", async (route) => {
     const bytes = route.request().postDataBuffer();
     checkControls(bytes, illustrations < 2);
+    assert.ok(editedReference);
+    assert.ok(
+      bytes.includes(
+        Buffer.from('name="work_id"\r\n\r\n' + editedReference + "\r\n"),
+      ),
+    );
     assert.ok(
       bytes.includes(readFileSync("public/samples/street-impasto.png")),
     );

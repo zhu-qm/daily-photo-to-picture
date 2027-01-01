@@ -437,6 +437,7 @@ export default function Studio() {
       controls,
       analysis.focus,
       region,
+      workById(m.id)?.brushwork,
     )
       .then((image) => {
         if (active)
@@ -481,6 +482,7 @@ export default function Studio() {
       illustrationFocus ?? [0.5, 0.5],
       painting.aligned ? photo.file : undefined,
       illustrationRegion,
+      workById(painting.match.id)?.brushwork,
     )
       .then((image) => {
         if (active)
@@ -830,6 +832,7 @@ export default function Studio() {
             controls,
             a.focus,
             region,
+            ref?.brushwork,
           );
         } else {
           working(
@@ -858,6 +861,7 @@ export default function Studio() {
               controls,
               a.focus,
               region,
+              ref?.brushwork,
             );
             model = plan.model + " 指导 · 本地绘制";
           } else {
@@ -946,6 +950,7 @@ export default function Studio() {
             // painting may place its subject anywhere in the frame.
             image: await drawIllustration(image, artStyle, usedControls, {
               reservation,
+              workId: art.match.id,
             }),
             cloud: true,
           };
@@ -976,7 +981,7 @@ export default function Studio() {
           painting.image,
           artStyle,
           usedControls,
-          { region: illustrationRegion },
+          { region: illustrationRegion, workId: painting.match.id },
         );
         const drawing = { image, region: illustrationRegion, cloud: true };
         setIllustration(drawing);
@@ -1403,6 +1408,7 @@ export default function Studio() {
                   />
                   {selection && (
                     <References
+                      style={style}
                       selected={selection}
                       candidates={result?.candidates}
                       works={catalog.works}

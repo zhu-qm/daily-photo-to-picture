@@ -156,6 +156,12 @@ export function Detail({
           )}
           <h3>画法观察</h3>
           <p>{work.brush}</p>
+          {work.brushwork && (
+            <>
+              <h3>转绘用笔 · {work.brushwork.label}</h3>
+              <p>{work.brushwork.instruction}</p>
+            </>
+          )}
           <h3>认识画家 · {work.author}</h3>
           <p>{work.bio}</p>
           <small>{work.artist}</small>

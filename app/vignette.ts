@@ -1,3 +1,4 @@
+import { bearing, type Brushwork } from "./brushwork";
 import { plates, patches } from "./drawing";
 import { canvas, makeBlob, focusOf, type SubjectRegion } from "./studio";
 
@@ -201,6 +202,7 @@ function miniature(
   style: string,
   face: boolean,
   region?: SubjectRegion,
+  hand?: Brushwork | null,
 ) {
   const source = canvas(w, h),
     photo = source.getContext("2d")!;
@@ -238,7 +240,11 @@ function miniature(
     field,
     levels,
     tol,
-    style === "bauhaus" && !face ? "grid" : graphic ? "cut" : "curve",
+    (hand ? hand.motion === "grid" : style === "bauhaus") && !face
+      ? "grid"
+      : graphic && hand?.motion !== "curve"
+        ? "cut"
+        : "curve",
     (path, i) => {
       g.fillStyle = palette[i + 1];
       g.fill(path, "evenodd");
@@ -252,7 +258,7 @@ function miniature(
             : wash
               ? 0.11
               : 0.24;
-        g.lineWidth = face ? 1.3 : pen ? 1.6 : 2.2;
+        g.lineWidth = face ? 1.3 : (pen ? 1.6 : 2.2) * (hand?.width ?? 1);
         g.stroke(path);
         g.restore();
       }
@@ -294,7 +300,12 @@ function miniature(
     }
   g.putImageData(planes, 0, 0);
   if (!graphic && !pen) {
-    g.lineCap = style === "impasto" ? "square" : "round";
+    g.lineCap =
+      style === "impasto" ||
+      hand?.motion === "facet" ||
+      hand?.motion === "plane"
+        ? "square"
+        : "round";
     const step = face ? 2 : 3;
     for (let y = step; y < rows - step; y += step)
       for (let x = step; x < cols - step; x += step) {
@@ -303,10 +314,28 @@ function miniature(
           ay = lum[p + step * cols] - lum[p - step * cols];
         const diff = Math.hypot(ax, ay);
         if (diff < (wash ? 34 : 20) && (!vivid || random() > 0.28)) continue;
-        const a = Math.atan2(ax, -ay) + (random() - 0.5) * 0.46;
+        const tangent = Math.atan2(ax, -ay);
+        const base = tangent + (random() - 0.5) * 0.46;
+        const gesture = !face && hand && diff < 55;
+        const a = gesture
+          ? bearing(
+              hand.motion,
+              base,
+              x / cols,
+              y / rows,
+              0.79,
+              random() * 2 - 1,
+              tangent,
+              diff / 65,
+              false,
+            )
+          : base;
         const u = x * field.dx,
           v = y * field.dy;
-        const len = field.dx * (1.2 + random() * (vivid ? 2.4 : 1.4));
+        const len =
+          field.dx *
+          (1.2 + random() * (vivid ? 2.4 : 1.4)) *
+          (gesture ? (hand.motion === "dot" ? 0.1 : hand.length) : 1);
         const dx = Math.cos(a) * len,
           dy = Math.sin(a) * len;
         const shift = (vivid ? 31 : 11) * (random() - 0.33);
@@ -315,10 +344,12 @@ function miniature(
           [0, 1, 2].map((k) => Math.round(data[p * 4 + k] + shift)).join(",") +
           ")";
         g.globalAlpha = wash ? 0.26 : vivid ? 0.66 : 0.37;
-        g.lineWidth = field.dx * (vivid ? 1.5 : 0.75);
+        g.lineWidth =
+          field.dx * (vivid ? 1.5 : 0.75) * (gesture ? hand.width : 1);
         g.beginPath();
         g.moveTo(u - dx, v - dy);
-        g.quadraticCurveTo(u - dy * 0.23, v + dx * 0.23, u + dx, v + dy);
+        const bend = gesture ? 0.29 * hand.bend : 0.23;
+        g.quadraticCurveTo(u - dy * bend, v + dx * bend, u + dx, v + dy);
         g.stroke();
       }
     g.globalAlpha = 1;
@@ -333,6 +364,7 @@ export async function illustrate(
   automatic: [number, number],
   outline?: Blob,
   region?: SubjectRegion,
+  hand?: Brushwork | null,
 ) {
   const focus = focusOf(region, automatic);
   const subject = tags.join(" ");
@@ -352,7 +384,7 @@ export async function illustrate(
   );
   let plate: HTMLCanvasElement, matte: ReturnType<typeof ground>;
   try {
-    plate = miniature(im, w, h, style, face, region);
+    plate = miniature(im, w, h, style, face, region, hand);
     matte = ground(grid(im, 150), vista, face, region);
   } finally {
     im.close();

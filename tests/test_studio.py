@@ -974,6 +974,12 @@ class Studio(unittest.TestCase):
         self.assertTrue(sent[1][0].endswith("/images/edits"))
         self.assertEqual(len(sent[1][1]["files"]), 2)
         self.assertIn("江南春霭", sent[1][1]["data"]["prompt"])
+        for prompt in (
+            sent[1][1]["data"]["prompt"],
+            sent[3][1]["json"]["messages"][0]["content"][0]["text"],
+        ):
+            self.assertIn("湿墨点苔", prompt)
+            self.assertIn("石涛", prompt)
         for url, options in sent[:2]:
             self.assertTrue(url.startswith("https://api.openai.com/v1/"))
             self.assertEqual(
@@ -1008,6 +1014,24 @@ class Studio(unittest.TestCase):
         )
         self.assertEqual(main.counts("deepseek"), {"vision": 1, "image": 1})
 
+    def test_poster_uses_validated_art_direction(self):
+        with patch("server.providers.illustrate_openai") as draw:
+            invalid = self.client.post(
+                "/api/illustrate",
+                files=self.file,
+                data={"work_id": 136510, "style": "pen"},
+            )
+            self.assertEqual(invalid.status_code, 400)
+            draw.assert_not_awaited()
+            self.assertEqual(main.counts("openai")["image"], 0)
+        for number, label in [(436535, "顺形弧笔"), (135185, "平行斜笔")]:
+            ref = main.reference(number, "impasto")
+            brief = illustration_prompt("impasto", work=ref)
+            self.assertIn(label, brief)
+            self.assertIn("刮刀", brief)
+            self.assertNotIn("第二张图", brief)
+            self.assertNotIn(ref["title"], brief)
+
     def test_poster_uses_only_the_completed_painting(self):
         painting = (ROOT / "public/samples/street-impasto.png").read_bytes()
         mock = (ROOT / "public/samples/flowers.jpg").read_bytes()
@@ -1029,6 +1053,7 @@ class Studio(unittest.TestCase):
                 files=files,
                 data={
                     "style": "impasto",
+                    "work_id": 125234,
                     "expression": 35,
                     "fidelity": 95,
                     "region": "[0.23,0.13,0.76,0.95]",
@@ -1039,6 +1064,7 @@ class Studio(unittest.TestCase):
             kwargs = request.call_args.kwargs
             self.assertEqual(len(kwargs["files"]), 1)
             self.assertEqual(kwargs["files"][0][1][1], jpeg(sanitized(painting), 1536))
+            self.assertIn("横向碎笔", kwargs["data"]["prompt"])
             self.assertIn("转绘强度 35/100", kwargs["data"]["prompt"])
             self.assertIn("主体保真度 95/100", kwargs["data"]["prompt"])
             self.assertIn("横向 23.0% 至 76.0%", kwargs["data"]["prompt"])

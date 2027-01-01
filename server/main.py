@@ -232,7 +232,10 @@ def settings():
 
 @app.get("/api/catalog")
 def catalog():
-    works = [work for work, _ in collection]
+    works = [
+        {**work, "palette": features["palette"], "impasto": compatible("impasto", work)}
+        for work, features in collection
+    ]
     return {
         "works": works,
         "styles": [
@@ -480,13 +483,15 @@ async def illustrate(
     style: Annotated[str, Form()],
     controls: BrushSettings,
     reservation: Annotated[str | None, Form()] = None,
+    work_id: Annotated[int, Form()] = 0,
 ):
     if style not in MEDIA:
         raise HTTPException(400, "未知画风。")
+    work = reference(work_id, style) if work_id else None
     cfg = providers.selected("openai")
     painting = photo(file)
     counts("openai", "image", consume=reservation)
-    output = await providers.illustrate_openai(cfg, painting, style, controls)
+    output = await providers.illustrate_openai(cfg, painting, style, controls, work)
     return checked_image(painting, output, illustration=True)
 
 

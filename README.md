@@ -12,6 +12,8 @@
 
 **参考原作**默认选中第一幅，侧重内容。第二幅和第三幅分别侧重构图与意境。题材线索不足时，首幅会标为「局部」。点缩略图指定原作，再点下方卡片查看画家与笔法。切换原作免费，点「恢复智能匹配」可撤销指定。想让已完成的画作改用另一幅参考，选择后请点重画。
 
+**按画家选**可以搜索画家、原作名或笔法。保持「智能匹配」能浏览全部 200 幅馆藏，指定画风后只显示兼容作品。点卡片查看「转绘用笔」，或[对比同一处湖景的六种用笔](docs/brushwork.md)。
+
 在第一次出画前，手选的原作、题材、画风、主体选区和画笔设置会随草稿保存在当前浏览器。可从「我的画廊」继续。若推荐刷新失败，已指定的原作仍可使用。点「重试匹配」只会重新查询本站的推荐。
 
 ![湖景照片与三幅候选原作](docs/references.jpg)
@@ -142,6 +144,7 @@ docker compose down
 前端使用 Next.js 静态导出、TypeScript 和 CSS，后端 FastAPI 同源托管导出目录。更新前端后重新运行 `npm run build`。更新 Python 模块或 .env 后重启后端。打开网站时如出现 404，请确认先完成构建再启动服务。不要直接双击导出的 HTML。
 
 - `app/page.tsx` 负责工作台，`app/creation.ts` 管理生成请求和额度预留，`app/controls.tsx` 提供画法、取景与题字控件，`app/feedback.tsx` 提供重绘调整、评画与版本对比，`app/focus.tsx` 提供主体框选，`app/composition.ts` 归并明暗和色块，`app/pigment.ts` 和 `app/drawing.ts` 负责本地绘画，`app/vignette.ts` 负责从画作提炼插画，`app/render.ts` 负责海报排版，`app/studio.ts` 管理 IndexedDB。`server/painting.py` 按画家的用笔、媒材和原照比例准备整幅重绘指令。
+- `server/brushwork.py` 按画家和媒材配置用笔，`app/brushwork.ts` 将笔势与局部轮廓结合。`app/references.tsx` 提供候选原作、按画家查找与指定原作的入口。
 - `server/sources.json` 包含馆藏编号、原题、机构链接、许可与图像地址。`server/catalog.py` 和 `server/curation.json` 保存画法笔记及画家简介。启动时按图像内容读取 `server/art-features.json`，未入索引的图像只现场计算光色等基础特征。参见[扩充馆藏与检查匹配](docs/maintenance.md#扩充馆藏与检查匹配)。
 - `server/poems.py` 保存原文、出处和匹配标签，`server/scenes.py` 做本地题材推断，`server/semantic.py` 负责图像向量比较，`server/matching.py` 综合排序，`server/providers.py` 管理两家云端服务。
 - 安装依赖后在已激活的虚拟环境中运行 `python -m unittest discover -s tests -v`，以及 `npm run typecheck`。运行网站后用 `npm run test:ui` 进行真实浏览器测试，必要时设置 CHROME_PATH 和 STUDIO_URL。浏览器测试覆盖本地绘制、素材导出和模拟的 DeepSeek 与 OpenAI 响应，测试不调用付费服务。运行 `node tests/style-audit.mjs` 可重新输出 39 组本地转绘与插画，详见[逐风格检查](docs/style-audit.md)。

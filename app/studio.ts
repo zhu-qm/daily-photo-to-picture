@@ -66,7 +66,12 @@ export type Match = {
   reason: string;
   palette: number[][];
 };
-export type Result = { match: Match; poems: string[]; broadened: boolean };
+export type Result = {
+  match: Match;
+  candidates: Match[];
+  poems: string[];
+  broadened: boolean;
+};
 export type Frame = {
   fit: "contain" | "cover";
   x: number;
@@ -121,6 +126,7 @@ export type Painting = {
   controls?: PaintControls;
   image: Blob;
   aligned?: boolean;
+  pinned?: boolean;
   match: Match;
   work?: Artwork;
   model: string;

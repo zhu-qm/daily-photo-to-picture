@@ -151,14 +151,31 @@ try {
   await click("完成");
   await click("示例 · 湖光山色");
   await ready();
-  await page.locator(".match").getByText("阿迪朗达克的明克湖").waitFor();
+  const references = page.locator(".reference-list button");
+  const current = page.locator(".match strong");
+  assert.equal(await references.count(), 3);
+  assert.equal(await current.innerText(), await references.first().innerText());
+  await references.nth(1).click();
+  assert.equal(await current.innerText(), await references.nth(1).innerText());
+  await page.locator(".match").click();
+  await page.getByText("画法观察").waitFor();
+  await click("关闭");
+  await click("恢复智能匹配");
+  assert.equal(await current.innerText(), await references.first().innerText());
+  await references.nth(2).click();
   await page
     .locator(".style-list button")
     .filter({ hasText: "中式水墨" })
     .click();
-  await page.locator(".match").getByText("江南春霭").waitFor();
+  await ready();
+  assert.equal(await button("恢复智能匹配").count(), 0);
+  assert.equal(await current.innerText(), await references.first().innerText());
+  await references.nth(1).press("Enter");
+  const chosen = await current.innerText();
+  assert.equal(chosen, await references.nth(1).innerText());
   await click("绘制本地习作");
   await ready();
+  assert.ok((await page.locator(".used").innerText()).includes(chosen));
   await click("查看原作与画家简介");
   await shot("detail");
   await click("关闭");

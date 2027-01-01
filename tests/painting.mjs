@@ -213,10 +213,21 @@ export async function verifyPainting(browser, base, dir) {
     await click("调整主体");
     await page.locator(".focus-image").click();
     await click("应用选区");
+    const alt = page.locator(".reference-list button").nth(1);
+    await alt.click();
+    const altId = (await alt.locator("img").getAttribute("src")).match(
+      /(\d+)\.jpg/,
+    )[1];
     const kitRequest = page.waitForRequest("**/api/paint-kit");
     const kit = page.waitForEvent("download");
     await click("下载重绘素材");
     checkControls((await kitRequest).postDataBuffer());
+    assert.ok(
+      (await kitRequest)
+        .postDataBuffer()
+        .includes(Buffer.from('name="work_id"\r\n\r\n' + altId + "\r\n")),
+    );
+    await click("恢复智能匹配");
     const archive = await kit;
     assert.match(archive.suggestedFilename(), /\.zip$/);
     assert.ok(

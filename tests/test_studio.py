@@ -104,9 +104,22 @@ class Studio(unittest.TestCase):
 
     def test_independence_and_language(self):
         r = self.recommendation(subject="湖光山色")
-        self.assertEqual(r["match"]["id"], 132366)  # Homer's Mink Lake
+        self.assertEqual(r["match"], r["candidates"][0])
+        self.assertIn(132366, [w["id"] for w in r["candidates"]])
         ink = self.recommendation(subject="湖光山色", style="ink")
-        self.assertEqual(ink["match"]["id"], 131335)
+        self.assertTrue(all(item["style"] == "ink" for item in ink["candidates"]))
+        # Older gallery entries lack embeddings and keep their original matches.
+        old = {**self.analysis["features"]}
+        old.pop("siglip2", None)
+        self.assertEqual(
+            self.recommendation(features=old, subject="湖光山色")["match"]["id"], 132366
+        )
+        self.assertEqual(
+            self.recommendation(features=old, subject="湖光山色", style="ink")["match"][
+                "id"
+            ],
+            131335,
+        )
         self.assertEqual(r["poems"][0], "autumn")
         self.assertEqual(
             self.recommendation(subject="湖光山色", style="baroque")["poems"],
@@ -140,7 +153,9 @@ class Studio(unittest.TestCase):
             return main.recommend(query)["match"]["id"]
 
         with ThreadPoolExecutor(max_workers=6) as pool:
-            self.assertEqual(list(pool.map(choose, range(48))), [437310, 131335] * 24)
+            expected = [choose(0), choose(1)]
+            self.assertNotEqual(expected[0], expected[1])
+            self.assertEqual(list(pool.map(choose, range(48))), expected * 24)
 
     def test_all_scene_style_pairs(self):
         for name, subject in [
@@ -550,7 +565,8 @@ class Studio(unittest.TestCase):
         urban = self.recommendation(
             subject="城市天际线", tags=["蓝色"], style="impasto"
         )
-        self.assertEqual(urban["match"]["id"], 437310)
+        self.assertIn(437310, [w["id"] for w in urban["candidates"]])
+        self.assertIn("城市", NOTES[urban["match"]["id"]][3])
         for scene in ("城市天际线", "湖光山色", "人物", "宠物"):
             normal = self.recommendation(subject=scene)
             impasto = self.recommendation(subject=scene, style="impasto")

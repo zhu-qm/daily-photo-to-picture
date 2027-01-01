@@ -21,6 +21,7 @@ import {
   X,
 } from "lucide-react";
 import { BrushControls, FrameControls, Lettering } from "./controls";
+import { References } from "./references";
 import { RepaintFeedback } from "./feedback";
 import { FocusControl } from "./focus";
 import { Brand, Home, StyleStrip } from "./home";
@@ -55,6 +56,7 @@ import type {
   Entry,
   Frame,
   Illustration,
+  Match,
   Mode,
   PaintGuide,
   Painting,
@@ -108,6 +110,7 @@ export default function Studio() {
     [frame, setFrame] = useState<Frame>(defaultFrame);
   const [poem, setPoem] = useState<Poem>(),
     [poemInfo, setPoemInfo] = useState(false);
+  const [pinned, setPinned] = useState<Match>();
   const [result, setResult] = useState<Result>(),
     [painting, setPainting] = useState<Painting>();
   const savedVersion = useRef<string | undefined>(undefined);
@@ -169,7 +172,7 @@ export default function Studio() {
   }
   const workById = (id?: number | null) =>
     catalog?.works.find((w) => w.id === id);
-  const best = workById(result?.match.id);
+  const best = workById((pinned ?? result?.match)?.id);
   const ready = !!settings && !!catalog;
   const visionPending = vision !== "local" && analysis?.provider !== vision;
   function selectProvider(k: "vision" | "image", v: Provider) {
@@ -334,7 +337,7 @@ export default function Studio() {
   useEffect(() => {
     if (paintMode || painting || !photo || !analysis || !result) return;
     let active = true;
-    const m = result.match;
+    const m = pinned ?? result.match;
     study(
       photo.file,
       m,
@@ -352,6 +355,7 @@ export default function Studio() {
             controls,
             region,
             aligned: true,
+            pinned: !!pinned,
             match: m,
             work: workById(m.id),
             model: "本地画笔习作",
@@ -370,6 +374,7 @@ export default function Studio() {
     photo?.file,
     analysis,
     result,
+    pinned,
     subject,
     style,
     controls,
@@ -444,6 +449,7 @@ export default function Studio() {
     setCaption("");
     setPreview(undefined);
     setAnalysis(undefined);
+    setPinned(undefined);
     setError("");
     setStyle("auto");
     setControls(defaultControls);
@@ -455,7 +461,7 @@ export default function Studio() {
     picker.current?.click();
   }
   async function begin(file: Promise<Blob> | Blob, hint = "") {
-    await run("正在分析色彩和构图", async () => {
+    await run("正在分析题材与构图", async () => {
       const blob = await clean(await file);
       const { analysis: a } = await readPhoto(blob, "local");
       const s = { id: uid(), draft: uid(), file: blob };
@@ -465,6 +471,7 @@ export default function Studio() {
       setPaintedRegion(undefined);
       setAnalysis(a);
       setSubject(hint);
+      setPinned(undefined);
       replacePainting();
       setIllustration(undefined);
       setCaption("");
@@ -526,6 +533,13 @@ export default function Studio() {
         sameRegion(e.illustration?.region, e.paint.region);
       setPaintedRegion(inherited ? undefined : e.illustration?.region);
       setAnalysis(e.analysis);
+      setPinned(
+        e.paint?.pinned &&
+          e.paint.style === e.style &&
+          workById(e.paint.match.id)
+          ? e.paint.match
+          : undefined,
+      );
       setResult(undefined);
       setMode(e.mode);
       setStyle(e.style);
@@ -661,7 +675,7 @@ export default function Studio() {
     run("正在整理照片、参考画和重绘指令", async () => {
       const r = await api(
         "paint-kit",
-        materials(photo.file, result.match, controls, region),
+        materials(photo.file, pinned ?? result.match, controls, region),
       );
       download(await r.blob(), "重绘素材");
       notify("按编号上传图片，再使用 prompt.txt 的指令");
@@ -676,8 +690,10 @@ export default function Studio() {
         if (!info) return;
         reservation = info.reservation;
         const a = info.analysis;
-        const r = a === analysis ? result : await recommend(a);
-        const m = r.match,
+        // A later vision response may reorder the suggestions. Respect an
+        // explicit reference for this request and subsequent redraws.
+        const m =
+            pinned ?? (a === analysis ? result : await recommend(a)).match,
           ref = workById(m.id);
         const subjects = drawingTags(a);
         let blob: Blob;
@@ -737,6 +753,7 @@ export default function Studio() {
           controls,
           region,
           aligned: image === "local" || image === "deepseek",
+          pinned: !!pinned,
           match: m,
           work: ref,
           model,
@@ -817,6 +834,7 @@ export default function Studio() {
           replacePainting(art);
           setPaintedRegion(undefined);
           setStyle(art.style);
+          setPinned(art.pinned ? art.match : undefined);
           setIllustration(drawing);
           await save(art, { drawing, pairStage: "poster" });
         } catch (e) {
@@ -1183,6 +1201,7 @@ export default function Studio() {
                   value={subject}
                   onChange={(e) => {
                     setSubject(e.target.value);
+                    setPinned(undefined);
                     if (!illustration?.cloud) setIllustration(undefined);
                   }}
                 >
@@ -1235,33 +1254,23 @@ export default function Studio() {
                     catalog={catalog}
                     selection={style}
                     choose={(next) => {
-                      if (next !== style)
+                      if (next !== style) {
+                        setPinned(undefined);
                         setControls({ ...controls, feedback: undefined });
+                      }
                       setStyle(next);
                     }}
                   />
-                  {result &&
-                    (best ? (
-                      <button
-                        className="match"
-                        onClick={() =>
-                          show({ work: best, reason: result.match.reason })
-                        }
-                      >
-                        <img src={best.src} alt={best.title} />
-                        <span>
-                          <small>匹配原作 · {best.movement}</small>
-                          <strong>{best.title}</strong>
-                          <span>
-                            {best.author} · {best.date}
-                          </span>
-                        </span>
-                        <ArrowRight size={16} />
-                      </button>
-                    ) : (
-                      <p>{result.match.reason}</p>
-                    ))}
-                  {best && <p className="reason">{result?.match.reason}</p>}
+                  {result && (
+                    <References
+                      result={result}
+                      works={catalog.works}
+                      pinned={pinned}
+                      select={setPinned}
+                      detail={(work, reason) => show({ work, reason })}
+                      painted={painting?.match}
+                    />
+                  )}
                   <BrushControls
                     controls={controls}
                     setControls={setControls}
@@ -1303,7 +1312,10 @@ export default function Studio() {
                       image !== "local" &&
                       "先检查分析与绘制的次数和预算。"}
                     {visionPending
-                      ? providerNames[vision] + " 将分析一次并更新匹配。"
+                      ? providerNames[vision] +
+                        (pinned
+                          ? " 将分析一次，保留指定原作。"
+                          : " 将分析一次并更新匹配。")
                       : ""}
                     {image === "local"
                       ? "本地习作用于预览色块和笔触，可能仍有滤镜感。需要画家式再创作，请选 OpenAI 整幅重绘。"

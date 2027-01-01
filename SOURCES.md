@@ -16,6 +16,8 @@
 
 `server/models/mobilenetv2-12-int8.onnx` 来自 [ONNX Model Zoo 的 MobileNet V2](https://github.com/onnx/models/tree/main/validated/vision/classification/mobilenet)。保留原始量化模型及 [Apache 2.0 许可](server/models/LICENSE)，未重新训练。SHA-256 为 `cc028fe6cae7bc11a4ff53cfc9b79c920e8be65ce33a904ec3e2a8f66d77f95f`。项目在推断后将类别归到题材，并依据画面明暗做补充判断。
 
+[SigLIP 2 Base](https://huggingface.co/google/siglip2-base-patch16-224) 的 [ONNX Community 视觉编码器](https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX/blob/dedd1e35000301332db9d8d769b3c0f9d5af72ad/onnx/vision_model_int8.onnx)以 `server/models/siglip2-int8.onnx` 保存，文件未修改。模型页标明 [Apache 2.0](server/models/LICENSE)。SHA-256 为 `0dd31785a2713f1113ef2272472165c69d580473dae38d7b47568ac587795e70`。预处理按[对应配置](https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX/blob/dedd1e35000301332db9d8d769b3c0f9d5af72ad/preprocessor_config.json)执行。项目本地计算了馆藏向量，并为各题材取开发照片的平均特征方向。没有修改模型权重。
+
 ## 测试及示例照片
 
 本项目使用 [Unsplash 许可](https://unsplash.com/license) 的照片作为工作室示例和回归测试素材。以下为原图服务地址。照片不随源码改授 MIT 许可。
@@ -30,7 +32,7 @@
 | food.jpg | [餐食测试](https://images.unsplash.com/photo-1512621776951-a57141f2eefd) |
 | architecture.jpg | [建筑测试](https://images.unsplash.com/photo-1487958449943-2429e8be8625) |
 
-[匹配对照图](docs/matching.jpg)并排展示上述四张已有样片及清单中的参考原作。[评测清单](tests/scenes.json)列出 Unsplash 照片编号与测试副本的 SHA-256。[评测脚本](tests/evaluate_matching.py)包含对应访问地址和缩图参数。仓库只增加测试特征、标签与排名，不额外分发这批测试照片。
+[候选原作界面](docs/references.jpg)使用湖畔小屋样片和项目自带馆藏。[上一版匹配对照图](docs/matching.jpg)并排展示上述四张已有样片及清单中的参考原作。[评测清单](tests/scenes.json)列出 Unsplash 照片编号与测试副本的 SHA-256。[评测脚本](tests/evaluate_matching.py)包含对应访问地址和缩图参数。仓库只增加测试特征、标签与排名，不额外分发这批测试照片。
 
 [本地习作对照图](docs/styles.jpg) 使用项目自带的湖景示例和工作室逐项导出的本地画作。[城市暮色](public/samples/street-impasto.png) 采用 `street.jpg` 和[单独的创作指令](docs/impasto-prompt.txt)，由内置图像生成工具制作，保留用于比对测试。
 

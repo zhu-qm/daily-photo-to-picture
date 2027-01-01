@@ -16,15 +16,22 @@ sys.path.insert(0, str(ROOT))
 
 from server import main, matching
 from server.scenes import identify
+from server.semantic import encode, refine
 
 HERE = ROOT / "tests"
 CACHE = ROOT / ".cache/scene"
 FIXTURES = HERE / "scene-features.json"
 DATA = json.loads((HERE / "scenes.json").read_text("utf8"))
 TOPICS = json.loads((HERE / "art-topics.json").read_text("utf8"))
-# Freeze the actual top five of 8a41023. Catalog reordering, new features
+# Freeze the actual top five of 754f140. Catalog reordering, new features
 # and rule changes must not silently alter the control group.
-LEGACY = json.loads((HERE / "legacy-ranking.json").read_text("utf8"))
+with (ROOT / "docs/matching-results.csv").open(
+    encoding="utf-8-sig", newline=""
+) as handle:
+    PREVIOUS = {
+        row["图片编号"]: [int(row[f"新{i}"]) for i in range(1, 6)]
+        for row in csv.DictReader(handle)
+    }
 
 
 def photo_url(slug):
@@ -55,6 +62,10 @@ def extract(row):
         raise ValueError(slug)
     photo = matching.sanitized(data)
     visual = matching.visual(photo)
+    code = encode(photo)
+    if not code:
+        raise RuntimeError("Full evaluation requires the bundled SigLIP 2 model")
+    visual["siglip2"] = code
     return {"scene": identify(photo, visual), "features": visual}
 
 
@@ -74,16 +85,20 @@ def grade(label, key):
 def score(row, fixture):
     split, category, label, slug, _ = row
     v = fixture["features"]
-    scene = fixture["scene"]
+    scene = refine(fixture["scene"], v)
     tags = set(matching.local_tags(v) + matching.SUBJECTS.get(scene, "").split())
     ranked = matching.rank(main.collection, v, tags, "auto", scene)
     after = [item["id"] for _, item in ranked[:5]]
     # Use the production endpoint as a cross-check. Do not pass the label
     # or any manual subject hints into either retrieval implementation.
     request = main.Query(features=v, tags=sorted(tags), scene=scene)
-    if main.recommend(request)["match"]["id"] != after[0]:
-        raise RuntimeError(slug + " has inconsistent top-1")
-    before = LEGACY[slug]
+    response = main.recommend(request)
+    if (
+        response["match"]["id"] != after[0]
+        or [r["id"] for r in response["candidates"]] != after[:3]
+    ):
+        raise RuntimeError(slug + " has inconsistent top-3")
+    before = PREVIOUS[slug]
     return [
         split,
         category,

@@ -45,6 +45,10 @@ const analysis = z.object({
     colors: z.array(channel).length(27),
     values: z.array(channel).length(16),
     lines: z.array(channel).length(16),
+    siglip2: z
+      .string()
+      .regex(/^[A-Za-z0-9+/]{1024}$/)
+      .optional(),
     texture: channel.optional(),
     palette: palette.optional(),
   }),
@@ -67,6 +71,7 @@ const painting = z.object({
     .optional(),
   image: name,
   aligned: z.boolean().optional(),
+  pinned: z.boolean().optional(),
   model: name,
   style: name,
   match: z.object({

@@ -29,7 +29,7 @@ from .matching import (
     candidates,
     local_focus,
     local_tags,
-    match,
+    recommendations,
     sanitized,
     visual,
 )
@@ -44,6 +44,7 @@ from .painting import (
 )
 from .poems import POEMS, select_poems
 from .scenes import identify
+from .semantic import encode, refine
 
 load_dotenv(ROOT / ".env", encoding="utf-8-sig")
 db = catalog_db(POEMS, visual)
@@ -270,11 +271,15 @@ async def analyze(
 ):
     im = photo(file)
     v = visual(im)
+    if max(v["values"]) - min(v["values"]) >= 8 or v["texture"] >= 6:
+        code = await run_in_threadpool(encode, im)
+        if code:
+            v["siglip2"] = code
     tags, focus = [], None
     model = "本地光色与构图"
     scene = None
     if provider == "local":
-        scene = await run_in_threadpool(identify, im, v)
+        scene = refine(await run_in_threadpool(identify, im, v), v)
         if scene:
             model = "本地题材与光色"
             tags = SUBJECTS[scene].split()
@@ -305,6 +310,7 @@ async def analyze(
 
 
 class Features(BaseModel):
+    siglip2: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9+/]{1024}$")
     colors: list[int] = Field(min_length=27, max_length=27)
     values: list[int] = Field(min_length=16, max_length=16)
     lines: list[int] = Field(min_length=16, max_length=16)
@@ -328,15 +334,16 @@ def recommend(query: Query):
         tags = set(SUBJECTS.get(query.subject, "").split()).union(
             tags.intersection(("宁静", "明亮", "暖光", "暗调", "清冷", "蓝色"))
         )
-    matched = match(
+    results = recommendations(
         collection,
         query.features.model_dump(),
         tags,
         query.style,
         query.subject or query.scene or "",
+        manual=bool(query.subject),
     )
     with catalog_lock:
-        return {"match": matched, **select_poems(db, tags, query.language)}
+        return {**results, **select_poems(db, tags, query.language)}
 
 
 def reference(work_id, style):

@@ -14,6 +14,7 @@ export async function verifyDeepSeek(browser, base, dir) {
     req
       .postDataBuffer()
       .includes(Buffer.from('name="provider"\r\n\r\n' + name + "\r\n"));
+  let selectedId;
   let local,
     analyses = 0,
     plans = 0;
@@ -56,6 +57,12 @@ export async function verifyDeepSeek(browser, base, dir) {
         .request()
         .postDataBuffer()
         .includes(Buffer.from('name="fidelity"\r\n\r\n80\r\n')),
+    );
+    assert.ok(
+      route
+        .request()
+        .postDataBuffer()
+        .includes(Buffer.from('name="work_id"\r\n\r\n' + selectedId + "\r\n")),
     );
     plans++;
     assert.equal(
@@ -105,6 +112,20 @@ export async function verifyDeepSeek(browser, base, dir) {
     await page.screenshot({ path: dir + "/deepseek-settings.png" });
     await click("完成");
     await click("示例 · 湖光山色");
+    const chosen = page.locator(".reference-list button").nth(1);
+    await chosen.click();
+    selectedId = (await chosen.locator("img").getAttribute("src")).match(
+      /(\d+)\.jpg/,
+    )[1];
+    const chosenName = await chosen.innerText();
+    assert.deepEqual([analyses, plans], [0, 0]);
+    await page.setViewportSize({ width: 320, height: 780 });
+    assert.ok(
+      await page
+        .locator(".controls")
+        .evaluate((el) => el.scrollWidth <= el.clientWidth),
+    );
+    await page.setViewportSize({ width: 390, height: 844 });
     await page.getByRole("slider", { name: "主体保真度" }).fill("80");
     await click("DeepSeek 指导习作");
     await page
@@ -134,6 +155,9 @@ export async function verifyDeepSeek(browser, base, dir) {
       .getByText(/deepseek-flash.*本地绘制/)
       .waitFor();
     assert.deepEqual(await pixel(), second);
+    await button("恢复智能匹配").waitFor();
+    assert.equal(await page.locator(".match strong").innerText(), chosenName);
+    assert.ok((await page.locator(".used").innerText()).includes(chosenName));
     await click("生活海报");
     await page.locator(".poster-preview img").waitFor();
     assert.deepEqual([analyses, plans], [1, 3]);

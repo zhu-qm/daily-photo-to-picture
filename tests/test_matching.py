@@ -12,7 +12,7 @@ import httpx
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from server import main, matching, scenes
+from server import main, matching, scenes, semantic
 from server.catalog import INDEX, ROOT, compatible
 from server.collect_art import API, stage
 from server.index_art import build
@@ -25,6 +25,7 @@ class Matching(unittest.TestCase):
         stored = json.loads(INDEX.read_text("utf8"))
         self.assertEqual(index.keys(), stored.keys())
         for digest, ref in stored.items():
+            self.assertIsNotNone(semantic.normalized(ref["siglip2"]))
             # JPEG decoding and palette quantization vary slightly by platform.
             for key in ("values", "colors", "lines"):
                 self.assertEqual(len(ref[key]), len(index[digest][key]))
@@ -51,6 +52,59 @@ class Matching(unittest.TestCase):
             hashlib.sha256(scenes.MODEL.read_bytes()).hexdigest(),
             "cc028fe6cae7bc11a4ff53cfc9b79c920e8be65ce33a904ec3e2a8f66d77f95f",
         )
+
+    def test_embeddings_and_top_three(self):
+        photo = matching.sanitized((ROOT / "public/samples/cat.jpg").read_bytes())
+        v = matching.visual(photo)
+        with patch("server.semantic._engine", return_value=None):
+            self.assertIsNone(semantic.encode(photo))
+        self.assertIsNone(semantic.normalized("A" * 1024))
+        self.assertEqual(semantic.similarities(main.collection, v), {})
+        v["siglip2"] = semantic.encode(photo)
+        self.assertIsNotNone(semantic.normalized(v["siglip2"]))
+        scores = semantic.similarities(main.collection, v)
+        self.assertEqual(len(scores), 200)
+        self.assertEqual(scores, semantic.similarities(reversed(main.collection), v))
+        self.assertEqual(
+            semantic.similarities([(w, {}) for w, _ in main.collection], v), {}
+        )
+        self.assertEqual(semantic.refine("猫", v), "猫")
+        for style, n in [
+            ("auto", 3),
+            ("ink", 3),
+            ("impasto", 3),
+            ("bauhaus", 2),
+            ("retro", 0),
+        ]:
+            q = main.Query(features=v, tags=["猫"], scene="猫", style=style)
+            r = main.recommend(q)
+            choices = r["candidates"]
+            self.assertEqual(len(choices), n)
+            self.assertEqual(len({item["id"] for item in choices}), n)
+            if n:
+                self.assertEqual(r["match"], choices[0])
+                for item in choices:
+                    self.assertTrue(
+                        compatible(style, main.reference(item["id"], item["style"]))
+                    )
+            else:
+                self.assertIsNone(r["match"]["id"])
+
+    def test_prototypes_exclude_evaluation_rows(self):
+        from tests.build_scene_centers import build as prototypes
+
+        rows = json.loads((ROOT / "tests/scenes.json").read_text("utf8"))
+        features = json.loads((ROOT / "tests/scene-features.json").read_text("utf8"))
+        dev = {slug: features[slug] for part, _, _, slug, _ in rows if part == "dev"}
+        built = prototypes(rows, dev)
+        stored = json.loads(semantic.CENTERS.read_text("utf8"))
+        self.assertEqual(stored["model"], semantic.DIGEST)
+        self.assertEqual(stored["classes"].keys(), built["classes"].keys())
+        for k, vec in built["classes"].items():
+            self.assertLess(
+                max(abs(a - b) for a, b in zip(vec, stored["classes"][k], strict=True)),
+                0.00001,
+            )
 
     def test_review_queue_uses_only_eligible_museum_images(self):
         old = json.loads((ROOT / "server/sources.json").read_text("utf8"))[-1]

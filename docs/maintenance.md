@@ -135,6 +135,13 @@ if ($LASTEXITCODE -ne 0) { throw '更新未完成，请检查 Git 提示' }
 4. 运行 `python -m server.index_art` 校验 ID、文件摘要和笔记对应关系，重新生成特征。运行 `python -X utf8 tests/evaluate_matching.py --split dev`，先查看开发组的错配，再用 `--split test` 比较独立验收组。若修改本地识别模型，需要[从测试照片重跑](matching.md#如何复测)。保留历史排名。
 5. 运行下面的自检，并在浏览器验证新作的题名、来源、媒材和图片。换过图或改过馆藏后要重建前端并重启服务。只改了题材判断时建议重新上传测试照片，原有画廊会保留保存时的识别结果。
 
+### 维护图像匹配模型
+
+- 随项目提供的 `server/models/siglip2-int8.onnx` 约 95 MB。首次提取特征前会检查摘要。若日志出现 `Local SigLIP 2 unavailable`，先核对[来源与摘要](../SOURCES.md)，再检查当前虚拟环境的依赖并重启。项目不会因模型故障自动请求云端。
+- 普通扩库只需重建馆藏索引。更换编码器或预处理时，需要更新 `server/semantic.py` 的模型摘要、编码字段版本和前后端兼容处理。不要在同一个索引中混用不同模型的向量。
+- 更新语义特征时，先运行 `python -m server.index_art`，再用 `python -X utf8 tests/evaluate_matching.py --photos --freeze` 更新已核验的开发与验收照片特征。然后运行 `python tests/build_scene_centers.py`，只用开发组重新计算题材平均方向。最后重新启动服务并运行 `python -X utf8 tests/evaluate_matching.py --split test`。验收成绩以最后一次复测为准。若已根据旧验收样本修改参数，应另备新样本评估。
+- 保留 `docs/matching-results.csv`，脚本从中读取上一版的前五名。新数据默认写到 `.cache/`。对比命中率时也检查错误样本和同一幅画重复出现的频率。
+
 ## 更新后自检
 
 在工作室运行时，另开一个 PowerShell 终端，进入项目目录。依次执行，某一步失败时先看该步的报错。

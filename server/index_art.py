@@ -3,11 +3,14 @@
 import hashlib
 import json
 
+from PIL import Image
+
 from .catalog import ART, INDEX, NOTES, artworks
 from .matching import visual
+from .semantic import encode
 
 
-def build():
+def build(*, embeddings=False):
     index = {}
     seen = set()
     for work in artworks():
@@ -20,13 +23,21 @@ def build():
             raise ValueError(f"Check the source, checksum and license of {number}")
         seen.add(number)
         index[digest] = visual(path)
+        if embeddings:
+            with Image.open(path) as im:
+                code = encode(im)
+            if not code:
+                raise RuntimeError(
+                    f"Cannot encode {number}. The existing index is unchanged."
+                )
+            index[digest]["siglip2"] = code
     if seen != NOTES.keys():
         raise ValueError("Missing or unreferenced catalogue notes")
     return index
 
 
 if __name__ == "__main__":
-    entries = build()
+    entries = build(embeddings=True)
     INDEX.write_text(
         "{\n"
         + ",\n".join(json.dumps(k) + ": " + json.dumps(v) for k, v in entries.items())

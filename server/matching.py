@@ -8,6 +8,7 @@ from PIL import Image, ImageChops, ImageFilter, ImageOps, ImageStat
 
 from .catalog import NOTES, compatible
 from .poems import POEMS
+from .semantic import similarities
 
 SUBJECTS = {
     "自然风光": "自然 远山 天空",
@@ -195,7 +196,9 @@ def candidates(db):
     ]
 
 
-def rank(records, v, tags, style, subject=""):
+def rank(records, v, tags, style, subject="", *, manual=False):
+    records = tuple(records)
+    semantic = similarities(records, v)
     ranked = []
     priority = SCENE_TERMS.get(subject, set())
     if not priority:
@@ -218,10 +221,20 @@ def rank(records, v, tags, style, subject=""):
             score += 2.4 + min(3, len(concrete) - 1) * 0.75
         if aligned:
             score += 3.5
+            if manual or not subject:
+                # Prefer explicit user subjects and precise vision tags over
+                # conflicting embeddings. Local inferred scenes remain softer.
+                score += 10.0
+        affinity = semantic.get(item["id"])
+        if affinity is not None:
+            score += 9.0 * min(0.5, max(-0.1, affinity))
         aspects = ["明暗布局", "纹理疏密", "色彩关系"]
         likeness = aspects[max(range(3), key=[shape, edges, color].__getitem__)]
         if priority and not aligned:
             why = f"局部相似 · 题材有差异，主要借鉴{likeness}与画法。"
+        elif affinity is not None and affinity >= 0.25 and aligned:
+            cue = "、".join(concrete[:2]) or "题材"
+            why = f"{cue}与原作呼应，画面内容和{likeness}也相近。"
         elif concrete:
             why = "、".join(concrete[:3]) + f"与原作呼应，{likeness}也相近。"
         elif aligned:
@@ -242,13 +255,21 @@ def rank(records, v, tags, style, subject=""):
     return sorted(ranked, key=lambda pair: (-pair[0], pair[1]["id"]))
 
 
+def recommendations(records, v, tags, style, subject="", *, manual=False):
+    ranked = rank(records, v, tags, style, subject, manual=manual)
+    choices = [item for _, item in ranked[:3]]
+    first = (
+        choices[0]
+        if choices
+        else {
+            "id": None,
+            "style": style,
+            "reason": "该流派暂缺可用原作，仅按流派转绘。",
+            "palette": [],
+        }
+    )
+    return {"match": first, "candidates": choices}
+
+
 def match(records, v, tags, style, subject=""):
-    ranked = rank(records, v, tags, style, subject)
-    if ranked:
-        return ranked[0][1]
-    return {
-        "id": None,
-        "style": style,
-        "reason": "该流派暂缺可用原作，仅按流派转绘。",
-        "palette": [],
-    }
+    return recommendations(records, v, tags, style, subject)["match"]

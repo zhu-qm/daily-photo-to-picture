@@ -60,7 +60,10 @@ export type Analysis = {
   scene?: string | null;
   focus: [number, number];
 };
+export type AnalysisCache = Partial<Record<Provider, Analysis>>;
+
 export type Match = {
+  basis?: "内容" | "构图" | "意境" | "局部";
   id: number | null;
   style: string;
   reason: string;
@@ -139,6 +142,11 @@ export type Illustration = {
   cloud?: boolean;
   version?: number;
 };
+export type Draft = {
+  pinned?: Match;
+  controls: PaintControls;
+  region?: SubjectRegion;
+};
 export type Entry = {
   id: string;
   source: string;
@@ -147,6 +155,8 @@ export type Entry = {
   mode: Mode;
   subject: string;
   analysis?: Analysis;
+  analyses?: AnalysisCache;
+  draft?: Draft;
   language: string;
   frame: Frame;
   caption?: string;
@@ -185,7 +195,48 @@ const db = () =>
       works.createIndex("bySource", "source");
     },
   });
+// Serialize small editor updates. A late write must never recreate a deleted
+// draft or replace a painting committed in another tab.
+let pendingDraft = Promise.resolve();
+type DraftPatch = Pick<
+  Entry,
+  | "mode"
+  | "style"
+  | "subject"
+  | "language"
+  | "frame"
+  | "caption"
+  | "analysis"
+  | "analyses"
+  | "draft"
+>;
+export function updateDraft(
+  id: string,
+  original: string,
+  source: string,
+  patch: DraftPatch,
+) {
+  const write = pendingDraft.then(async () => {
+    const t = (await db()).transaction("works", "readwrite");
+    const current: Entry | undefined =
+      (await t.store.get(id)) ??
+      (original !== id ? await t.store.get(original) : undefined);
+    if (current && !current.paint && current.source === source) {
+      await t.store.put({
+        ...current,
+        ...patch,
+        id,
+        time: Math.max(Date.now(), current.time + 1),
+      });
+    }
+    await t.done;
+  });
+  pendingDraft = write.catch(() => {});
+  return write;
+}
+
 export async function historyList(): Promise<Entry[]> {
+  await pendingDraft;
   const database = await db();
   return (await database.getAll("works")).sort((a, b) => b.time - a.time);
 }
@@ -214,6 +265,7 @@ export type GalleryCopy = {
 
 // Read the two stores together, even if another tab deletes a work mid-export.
 export async function galleryCopy(): Promise<GalleryCopy> {
+  await pendingDraft;
   const t = (await db()).transaction(["works", "photos"]);
   const photos = t.objectStore("photos");
   const [works, keys, files] = await Promise.all([
@@ -274,10 +326,14 @@ export async function mergeGallery(copy: GalleryCopy) {
   }
 }
 export async function archive(entry: Entry, source: Blob) {
+  await pendingDraft;
   const t = (await db()).transaction(["works", "photos"], "readwrite");
   if (!(await t.objectStore("photos").count(entry.source)))
     await t.objectStore("photos").put(source, entry.source);
-  await t.objectStore("works").put(entry);
+  const works = t.objectStore("works");
+  const existing: Entry | undefined = await works.get(entry.id);
+  // Concurrent edits of one draft should both survive as separate versions.
+  await works.put(existing?.paint ? { ...entry, id: uid() } : entry);
   await t.done;
 }
 export async function retrieve(entry: Entry): Promise<Blob> {

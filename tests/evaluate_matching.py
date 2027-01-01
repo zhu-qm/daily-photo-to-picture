@@ -23,9 +23,9 @@ CACHE = ROOT / ".cache/scene"
 FIXTURES = HERE / "scene-features.json"
 DATA = json.loads((HERE / "scenes.json").read_text("utf8"))
 TOPICS = json.loads((HERE / "art-topics.json").read_text("utf8"))
-# Freeze the actual top five of 754f140. Catalog reordering, new features
+# Freeze the actual top five of b1d9578. Catalog reordering, new features
 # and rule changes must not silently alter the control group.
-with (ROOT / "docs/matching-results.csv").open(
+with (ROOT / "docs/semantic-results.csv").open(
     encoding="utf-8-sig", newline=""
 ) as handle:
     PREVIOUS = {
@@ -82,7 +82,7 @@ def grade(label, key):
     return "未命中"
 
 
-def score(row, fixture):
+def score(row, fixture, previous=PREVIOUS):
     split, category, label, slug, _ = row
     v = fixture["features"]
     scene = refine(fixture["scene"], v)
@@ -98,7 +98,7 @@ def score(row, fixture):
         or [r["id"] for r in response["candidates"]] != after[:3]
     ):
         raise RuntimeError(slug + " has inconsistent top-3")
-    before = PREVIOUS[slug]
+    before = previous[slug]
     return [
         split,
         category,
@@ -111,8 +111,7 @@ def score(row, fixture):
     ]
 
 
-def stats(rows):
-    labels = {slug: label for _, _, label, slug, _ in DATA}
+def stats(rows, labels):
 
     def hits(offset, k):
         return sum(
@@ -121,6 +120,16 @@ def stats(rows):
         )
 
     return [len(rows), hits(6, 1), hits(6, 3), hits(11, 1), hits(11, 3), hits(11, 5)]
+
+
+def diversity(rows, offset):
+    authors = {item["id"]: item["author"] for item, _ in main.collection}
+    groups = [r[offset : offset + 3] for r in rows]
+    return (
+        len({ids[0] for ids in groups}),
+        len({i for ids in groups for i in ids}),
+        sum(len({authors[k] for k in ids}) < 3 for ids in groups),
+    )
 
 
 def main_cli():
@@ -138,9 +147,18 @@ def main_cli():
         action="store_true",
         help="write the features of a complete local run",
     )
-    parser.add_argument("--split", choices=["dev", "test", "all"], default="all")
+    parser.add_argument(
+        "--split", choices=["dev", "test", "all", "extra"], default="all"
+    )
     opts = parser.parse_args()
     rows = [r for r in DATA if opts.split == "all" or r[0] == opts.split]
+    previous = PREVIOUS
+    if opts.split == "extra":
+        if not opts.photos:
+            parser.error("--split extra requires --photos")
+        extra = json.loads((HERE / "extra-scenes.json").read_text("utf8"))
+        rows = [row for row, _ in extra]
+        previous = {row[3]: ids for row, ids in extra}
     if opts.fetch:
         CACHE.mkdir(parents=True, exist_ok=True)
         with ThreadPoolExecutor(4) as pool:
@@ -162,14 +180,22 @@ def main_cli():
             )
     else:
         fixtures = json.loads(FIXTURES.read_text("utf8"))
-    results = [score(row, fixtures[row[3]]) for row in rows]
+    labels = {slug: label for _, _, label, slug, _ in rows}
+    results = [score(row, fixtures[row[3]], previous) for row in rows]
     groups = defaultdict(list)
     for r in results:
         groups[r[0]].append(r)
         groups[r[0] + " " + r[1]].append(r)
     print("Split / scene | N | previous @1 @3 | current @1 @3 @5")
     for key, group in groups.items():
-        print(key, *stats(group))
+        print(key, *stats(group, labels))
+        if " " not in key:
+            print(
+                "  distinct @1 / distinct @3 / repeated author @3:",
+                diversity(group, 6),
+                "->",
+                diversity(group, 11),
+            )
     if not opts.photos and (opts.fetch or opts.freeze):
         print("Using frozen features. Pass --photos for end-to-end inference.")
     outfile = ROOT / (".cache/matching-" + opts.split + ".csv")

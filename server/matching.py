@@ -2,6 +2,7 @@
 
 import colorsys
 import json
+from dataclasses import dataclass
 from io import BytesIO
 
 from PIL import Image, ImageChops, ImageFilter, ImageOps, ImageStat
@@ -196,9 +197,73 @@ def candidates(db):
     ]
 
 
+def composition(v):
+    """Relative detail in four horizontal and four vertical bands."""
+    # Suppress small compression artefacts in otherwise empty bands.
+    mean = sum(v["values"]) / 16
+    mass = [
+        4 + edge + abs(value - mean) / 2 for edge, value in zip(v["lines"], v["values"])
+    ]
+    total = sum(mass)
+    return [sum(mass[i * 4 : i * 4 + 4]) / total for i in range(4)] + [
+        sum(mass[i::4]) / total for i in range(4)
+    ]
+
+
+def atmosphere(v):
+    light = sum(v["values"]) / 16
+    warmth = (sum(v["colors"][::3]) - sum(v["colors"][2::3])) / 9
+    contrast = sum(abs(x - light) for x in v["values"]) / 16
+    return light, warmth, contrast
+
+
+@dataclass
+class Candidate:
+    score: float
+    work: dict
+    author: str
+    aligned: bool
+    layout: float
+    mood: float
+    explanation: str
+
+
+def shortlist(rows):
+    """Keep the first choice fixed. Rerank near ties only, without replacement."""
+    rows.sort(key=lambda row: (-row.score, row.work["id"]))
+    if not rows:
+        return []
+    selected = [rows.pop(0)]
+    for basis in ("构图", "意境"):
+        if not rows:
+            break
+        best = rows[0]
+        eligible = [
+            row
+            for row in rows[:12]
+            if row.score >= best.score - 1.3 and row.aligned == best.aligned
+        ]
+        authors = {row.author for row in selected}
+
+        def preference(row, basis=basis, authors=authors):
+            cue = row.layout if basis == "构图" else row.mood
+            return row.score + 4 * cue - (1.4 if row.author in authors else 0)
+
+        choice = max(eligible, key=preference)
+        rows.remove(choice)
+        choice.work["basis"] = basis
+        hint = "明暗分布和疏密节奏" if basis == "构图" else "色彩冷暖与光影气氛"
+        choice.work["reason"] = f"{choice.explanation}，可借鉴原作的{hint}。"
+        selected.append(choice)
+    return [(r.score, r.work) for r in selected + rows]
+
+
 def rank(records, v, tags, style, subject="", *, manual=False):
+    """Return display order paired with the base score before shortlisting."""
     records = tuple(records)
     semantic = similarities(records, v)
+    bands = composition(v)
+    light, warmth, contrast = atmosphere(v)
     ranked = []
     priority = SCENE_TERMS.get(subject, set())
     if not priority:
@@ -212,47 +277,79 @@ def rank(records, v, tags, style, subject="", *, manual=False):
         shared = [w for w in item["tags"] if w in tags]
         concrete = [w for w in shared if w not in MOOD]
         shape, edges, color = similarity(v, ref)
-        visual_score = shape * 1.7 + edges * 0.85 + color * 1.45
-        aligned = bool(priority.intersection(item["tags"]))
-        # Prefer the requested subject when available. Bound the contribution
-        # of related words so long catalogue entries get no unlimited bonus.
-        score = visual_score + min(0.45, 0.15 * (len(shared) - len(concrete)))
+        layout = 1 - min(
+            1, sum(abs(a - b) for a, b in zip(bands, composition(ref))) / 2
+        )
+        y, w, c = atmosphere(ref)
+        tone = 1 - min(
+            1,
+            (abs(light - y) / 128 + abs(warmth - w) / 96 + abs(contrast - c) / 64) / 3,
+        )
+        affinity = semantic.get(item["id"])
+        if affinity is None:
+            # Keep the original primary score for old galleries and offline fallback.
+            score = shape * 1.7 + edges * 0.85 + color * 1.45
+            extra = 0.75
+        else:
+            content = (min(0.5, max(-0.1, affinity)) + 0.1) / 0.6
+            score = (
+                3 * content
+                + 2.5 * layout
+                + 1.5 * shape
+                + 1.5 * color
+                + tone
+                + 0.5 * edges
+            )
+            # Additional words are often synonyms from the same scene hint.
+            extra = 0.15
+            # Reward specific visible evidence that distinguishes a fine scene
+            # from its parent (a skyline from a street, a lake from a hill).
+            if (
+                subject == "城市天际线" and {"天际线", "高楼"}.intersection(concrete)
+            ) or (
+                subject == "湖光山色"
+                and "湖水" in concrete
+                and {"山峰", "远山"}.intersection(concrete)
+            ):
+                score += 0.85
+        score += min(0.45, 0.15 * (len(shared) - len(concrete)))
         if concrete:
-            score += 2.4 + min(3, len(concrete) - 1) * 0.75
+            score += 2.4 + min(3, len(concrete) - 1) * extra
+        aligned = bool(priority.intersection(item["tags"]))
         if aligned:
             score += 3.5
             if manual or not subject:
-                # Prefer explicit user subjects and precise vision tags over
-                # conflicting embeddings. Local inferred scenes remain softer.
                 score += 10.0
-        affinity = semantic.get(item["id"])
-        if affinity is not None:
-            score += 9.0 * min(0.5, max(-0.1, affinity))
         aspects = ["明暗布局", "纹理疏密", "色彩关系"]
         likeness = aspects[max(range(3), key=[shape, edges, color].__getitem__)]
         if priority and not aligned:
-            why = f"局部相似 · 题材有差异，主要借鉴{likeness}与画法。"
-        elif affinity is not None and affinity >= 0.25 and aligned:
-            cue = "、".join(concrete[:2]) or "题材"
-            why = f"{cue}与原作呼应，画面内容和{likeness}也相近。"
+            explanation = "局部相似 · 题材有差异"
         elif concrete:
-            why = "、".join(concrete[:3]) + f"与原作呼应，{likeness}也相近。"
+            explanation = "、".join(concrete[:2]) + "与原作呼应"
         elif aligned:
-            why = f"题材接近，主要参考{likeness}与画法。"
+            explanation = "题材接近"
         else:
-            why = f"局部相似 · 主要参考{likeness}，题材尚未确认。"
+            explanation = "局部相似 · 题材尚未确认"
+        why = f"{explanation}，可参考原作的{likeness}。"
+        work = {
+            "id": item["id"],
+            "style": style if style != "auto" else item["style"],
+            "reason": why,
+            "palette": ref["palette"],
+            "basis": "内容" if aligned or (not priority and concrete) else "局部",
+        }
         ranked.append(
-            (
+            Candidate(
                 score,
-                {
-                    "id": item["id"],
-                    "style": style if style != "auto" else item["style"],
-                    "reason": why,
-                    "palette": ref["palette"],
-                },
+                work,
+                item["author"],
+                aligned,
+                0.6 * layout + 0.4 * shape,
+                0.6 * tone + 0.4 * color,
+                explanation,
             )
         )
-    return sorted(ranked, key=lambda pair: (-pair[0], pair[1]["id"]))
+    return shortlist(ranked)
 
 
 def recommendations(records, v, tags, style, subject="", *, manual=False):

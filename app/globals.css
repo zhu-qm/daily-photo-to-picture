@@ -1287,6 +1287,22 @@ select {
   font-size: 12px;
   padding: 6px 11px;
 }
+.recommendation-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px;
+  background: var(--wash);
+  color: var(--ink);
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.65;
+}
+.recommendation-error button {
+  color: var(--accent);
+  flex-shrink: 0;
+}
 .references {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -1330,6 +1346,20 @@ select {
   background: var(--wash);
   overflow: hidden;
   border-radius: 5px;
+}
+.reference-image[data-basis]::before {
+  content: attr(data-basis);
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  background: rgb(32 30 26 / 78%);
+  padding: 2px 5px;
+  color: white;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  border-radius: 3px;
+  pointer-events: none;
 }
 .reference-image img {
   width: 100%;

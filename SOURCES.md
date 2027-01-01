@@ -32,7 +32,7 @@
 | food.jpg | [餐食测试](https://images.unsplash.com/photo-1512621776951-a57141f2eefd) |
 | architecture.jpg | [建筑测试](https://images.unsplash.com/photo-1487958449943-2429e8be8625) |
 
-[候选原作界面](docs/references.jpg)使用湖畔小屋样片和项目自带馆藏。[上一版匹配对照图](docs/matching.jpg)并排展示上述四张已有样片及清单中的参考原作。[评测清单](tests/scenes.json)列出 Unsplash 照片编号与测试副本的 SHA-256。[评测脚本](tests/evaluate_matching.py)包含对应访问地址和缩图参数。仓库只增加测试特征、标签与排名，不额外分发这批测试照片。
+[候选原作界面](docs/references.jpg)使用湖畔小屋样片和项目自带馆藏。[上一版匹配对照图](docs/matching.jpg)并排展示上述四张已有样片及清单中的参考原作。[评测清单](tests/scenes.json)和[补充清单](tests/extra-scenes.json)列出 Unsplash 照片编号与测试副本的 SHA-256。[评测脚本](tests/evaluate_matching.py)包含对应访问地址和缩图参数。仓库只增加测试特征、标签与排名，不额外分发这批测试照片。
 
 [本地习作对照图](docs/styles.jpg) 使用项目自带的湖景示例和工作室逐项导出的本地画作。[城市暮色](public/samples/street-impasto.png) 采用 `street.jpg` 和[单独的创作指令](docs/impasto-prompt.txt)，由内置图像生成工具制作，保留用于比对测试。
 

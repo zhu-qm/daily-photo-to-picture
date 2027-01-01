@@ -38,6 +38,7 @@ import {
 import {
   api,
   archive,
+  updateDraft,
   clean,
   cloudProviders,
   defaultControls,
@@ -51,6 +52,7 @@ import {
 } from "./studio";
 import type {
   Analysis,
+  AnalysisCache,
   Artwork,
   Catalog,
   Entry,
@@ -79,7 +81,9 @@ import { study } from "./pigment";
 
 const themes = { ivory: "暖白画廊", pine: "松墨书房", pond: "印象派" };
 type Theme = keyof typeof themes;
-type Session = { id: string; file: Blob; draft: string };
+type Session = { id: string; file: Blob; draft: string; editing?: string };
+type Recommendation = { scope: string; data?: Result; error?: string };
+
 const localIllustrationVersion = 5;
 function sameRegion(a?: SubjectRegion, b?: SubjectRegion) {
   return (
@@ -99,6 +103,8 @@ export default function Studio() {
     [config, setConfig] = useState(false);
   const [photo, setPhoto] = useState<Session>(),
     [analysis, setAnalysis] = useState<Analysis>();
+  const analyses = useRef<AnalysisCache>({});
+  const savedDraft = useRef<string | null>(null);
   const [subject, setSubject] = useState(""),
     [style, setStyle] = useState("auto");
   const [controls, setControls] = useState(defaultControls);
@@ -111,8 +117,14 @@ export default function Studio() {
   const [poem, setPoem] = useState<Poem>(),
     [poemInfo, setPoemInfo] = useState(false);
   const [pinned, setPinned] = useState<Match>();
-  const [result, setResult] = useState<Result>(),
-    [painting, setPainting] = useState<Painting>();
+  const [recommendation, setRecommendation] = useState<Recommendation>();
+  const [retry, setRetry] = useState(0);
+  const scope = JSON.stringify([photo?.id, style, subject]);
+  const current = recommendation?.scope === scope ? recommendation : undefined;
+  const result = current?.data;
+  const selection = pinned ?? result?.match;
+
+  const [painting, setPainting] = useState<Painting>();
   const savedVersion = useRef<string | undefined>(undefined);
   const [unsaved, setUnsaved] = useState<Painting>();
   function replacePainting(next?: Painting, restored = false) {
@@ -172,12 +184,32 @@ export default function Studio() {
   }
   const workById = (id?: number | null) =>
     catalog?.works.find((w) => w.id === id);
-  const best = workById((pinned ?? result?.match)?.id);
+  const best = workById(selection?.id);
   const ready = !!settings && !!catalog;
   const visionPending = vision !== "local" && analysis?.provider !== vision;
   function selectProvider(k: "vision" | "image", v: Provider) {
-    (k === "vision" ? setVision : setImage)(v);
-    localStorage.setItem("studio-" + k, v);
+    if (k === "image") {
+      setImage(v);
+      localStorage.setItem("studio-image", v);
+      return;
+    }
+    if (vision === v) return;
+    const choose = (a?: Analysis) => {
+      setVision(v);
+      localStorage.setItem("studio-vision", v);
+      if (a && a !== analysis) {
+        setRecommendation(undefined);
+        activate(a);
+      }
+    };
+    // No paid analysis just for changing a setting. Older backups may
+    // only have a cloud analysis and need one fresh local read.
+    const cached = analyses.current[v] ?? analyses.current.local;
+    if (photo && !cached) {
+      void run("正在恢复本地分析", async () =>
+        choose((await readPhoto(photo.file, "local")).analysis),
+      );
+    } else choose(cached);
   }
   function quote(p: Provider, kind: "image" | "vision") {
     if (!settings || p === "local") return "";
@@ -312,15 +344,21 @@ export default function Studio() {
     pendingMatch.current = { key: queryKey, request };
     return request;
   }
-  const key = [photo?.id, language, subject, analysis?.model].join("/");
+  const key = [
+    photo?.id,
+    language,
+    subject,
+    analysis?.provider,
+    analysis?.model,
+  ].join("/");
   useEffect(() => {
     const n = ++recommendNumber.current;
     if (!analysis || !photo) return;
-    setResult(undefined);
+    // Keep a usable result for this photo, subject and style while refreshing.
     recommend(analysis)
       .then((r) => {
         if (n !== recommendNumber.current) return;
-        setResult(r);
+        setRecommendation({ scope, data: r });
         if (previousSelection.current !== key) {
           previousSelection.current = key;
           const cat =
@@ -330,14 +368,67 @@ export default function Studio() {
           setPoem(catalog?.poems.find((p) => p.id === first));
         }
       })
-      .catch(fail);
-  }, [key, style, analysis]);
+      .catch((err: unknown) => {
+        if (n !== recommendNumber.current) return;
+        const message = err instanceof Error ? err.message : "暂时无法匹配原作";
+        setRecommendation((prev) => ({
+          scope,
+          data: prev?.scope === scope ? prev.data : undefined,
+          error: message,
+        }));
+      });
+    return () => {
+      recommendNumber.current++;
+    };
+  }, [key, scope, analysis, retry]);
+  useEffect(() => {
+    if (!photo?.editing || !analysis || gallery) return;
+    const patch = {
+      mode,
+      subject,
+      style,
+      language,
+      frame,
+      caption,
+      analysis,
+      analyses: { ...analyses.current },
+      draft: { pinned, region, controls },
+    };
+    const signature = JSON.stringify([photo.draft, patch]);
+    // Opening a saved draft is a read. Do not change its time, or fork
+    // a restored revision until its first actual edit.
+    if (savedDraft.current === null) {
+      savedDraft.current = signature;
+      return;
+    }
+    if (savedDraft.current === signature) return;
+    savedDraft.current = signature;
+    updateDraft(photo.draft, photo.editing, photo.id, patch).catch(() => {
+      if (savedDraft.current === signature) {
+        savedDraft.current = "";
+        notify("草稿更新失败，请检查浏览器空间。");
+      }
+    });
+  }, [
+    photo,
+    analysis,
+    gallery,
+    mode,
+    subject,
+    style,
+    language,
+    frame,
+    caption,
+    pinned,
+    region,
+    controls,
+  ]);
   // Opening the poster directly needs one actual painting too. No cloud request
   // is made here, even when a paid provider was selected for manual painting.
   useEffect(() => {
-    if (paintMode || painting || !photo || !analysis || !result) return;
+    if (paintMode || painting || !photo || !analysis || !selection) return;
     let active = true;
-    const m = pinned ?? result.match;
+    const m = selection;
     study(
       photo.file,
       m,
@@ -373,7 +464,7 @@ export default function Studio() {
     painting,
     photo?.file,
     analysis,
-    result,
+    selection,
     pinned,
     subject,
     style,
@@ -449,6 +540,7 @@ export default function Studio() {
     setCaption("");
     setPreview(undefined);
     setAnalysis(undefined);
+    analyses.current = {};
     setPinned(undefined);
     setError("");
     setStyle("auto");
@@ -469,6 +561,7 @@ export default function Studio() {
       setControls(defaultControls);
       setRegion(undefined);
       setPaintedRegion(undefined);
+      analyses.current = { local: a };
       setAnalysis(a);
       setSubject(hint);
       setPinned(undefined);
@@ -478,7 +571,7 @@ export default function Studio() {
       setPreview(undefined);
       setPoem(undefined);
       setLanguage("auto");
-      setResult(undefined);
+      setRecommendation(undefined);
       setCompare(false);
       setFrame(defaultFrame);
       setGallery(false);
@@ -505,6 +598,8 @@ export default function Studio() {
           },
           blob,
         );
+        savedDraft.current = null;
+        setPhoto({ ...s, editing: s.draft });
       } catch {
         notify("浏览器空间不足，草稿未保存。仍可下载。");
       }
@@ -513,16 +608,29 @@ export default function Studio() {
   async function fromGallery(e: Entry) {
     await run("正在恢复作品", async () => {
       const file = await retrieve(e);
-      setPhoto({ id: e.source, file, draft: uid() });
+      const restored: AnalysisCache = { ...e.analyses };
+      if (e.analysis && e.analysis.provider !== "qwen")
+        restored[e.analysis.provider] = e.analysis;
+      if (!restored[vision] && !restored.local)
+        restored.local = (await readPhoto(file, "local")).analysis;
+      analyses.current = restored;
+      savedDraft.current = null;
+      const activeAnalysis = restored[vision] ?? restored.local;
+      setPhoto({
+        id: e.source,
+        file,
+        draft: e.paint || e.id.includes("~") ? uid() : e.id,
+        editing: e.paint ? undefined : e.id,
+      });
       replacePainting(
         e.paint && { ...e.paint, versionId: e.paint.versionId ?? e.id },
         true,
       );
-      setControls(e.paint?.controls ?? defaultControls);
+      setControls(e.paint?.controls ?? e.draft?.controls ?? defaultControls);
       setRegion(
         e.paint?.aligned && e.illustration
           ? e.illustration.region
-          : e.paint?.region,
+          : (e.paint?.region ?? e.draft?.region),
       );
       // In the first version with manual selections the photo box was
       // copied onto remote paintings. Do not reuse an unconfirmed copy.
@@ -532,15 +640,16 @@ export default function Studio() {
         !e.paint.focus &&
         sameRegion(e.illustration?.region, e.paint.region);
       setPaintedRegion(inherited ? undefined : e.illustration?.region);
-      setAnalysis(e.analysis);
+      setAnalysis(activeAnalysis);
       setPinned(
-        e.paint?.pinned &&
+        e.draft?.pinned ??
+          (e.paint?.pinned &&
           e.paint.style === e.style &&
           workById(e.paint.match.id)
-          ? e.paint.match
-          : undefined,
+            ? e.paint.match
+            : undefined),
       );
-      setResult(undefined);
+      setRecommendation(undefined);
       setMode(e.mode);
       setStyle(e.style);
       setLanguage(e.language);
@@ -575,7 +684,13 @@ export default function Studio() {
       setGallery(false);
       previousSelection.current =
         !!e.poem || (e.mode === "poster" && !!e.illustration)
-          ? [e.source, e.language, e.subject, e.analysis?.model].join("/")
+          ? [
+              e.source,
+              e.language,
+              e.subject,
+              activeAnalysis?.provider,
+              activeAnalysis?.model,
+            ].join("/")
           : "";
     });
   }
@@ -613,6 +728,7 @@ export default function Studio() {
           mode: drawing ? "poster" : "paint",
           subject,
           analysis: options.analysis ?? analysis,
+          analyses: { ...analyses.current },
           style: art.style,
           frame,
           language,
@@ -625,7 +741,7 @@ export default function Studio() {
         photo.file,
       );
       if (pairStage !== "painting") savedVersion.current = art.versionId;
-      setPhoto({ ...photo, draft: uid() });
+      setPhoto({ ...photo, draft: uid(), editing: undefined });
       if (drawing) {
         setSavedPoster({
           illustration: drawing,
@@ -652,15 +768,12 @@ export default function Studio() {
       } else setError("浏览器空间不足或存储被禁用，未能保存。请直接下载作品。");
     }
   }
-  async function understand(next?: Provider) {
-    if (!photo || !analysis) return;
-    if (!visionPending) return { analysis, reservation: null };
-    const result = await readPhoto(photo.file, vision, next);
-    const a = result.analysis;
+  function activate(a: Analysis) {
+    if (a.provider !== "qwen") analyses.current[a.provider] = a;
     const autoMoved =
       !separate &&
       !region &&
-      a.focus.some((value, i) => value !== analysis.focus[i]);
+      a.focus.some((value, i) => value !== analysis?.focus[i]);
     const tagsChanged =
       drawingTags(a).join(" ") !== drawingTags(analysis).join(" ");
     setAnalysis(a);
@@ -668,21 +781,27 @@ export default function Studio() {
       setIllustration(undefined);
       setPreview(undefined);
     }
-    return result;
+  }
+  async function understand(next?: Provider) {
+    if (!photo || !analysis) return;
+    if (!visionPending) return { analysis, reservation: null };
+    const response = await readPhoto(photo.file, vision, next);
+    activate(response.analysis);
+    return response;
   }
   function exportKit() {
-    if (!photo || !result) return;
+    if (!photo || !selection) return;
     run("正在整理照片、参考画和重绘指令", async () => {
       const r = await api(
         "paint-kit",
-        materials(photo.file, pinned ?? result.match, controls, region),
+        materials(photo.file, selection, controls, region),
       );
       download(await r.blob(), "重绘素材");
       notify("按编号上传图片，再使用 prompt.txt 的指令");
     });
   }
   async function paint() {
-    if (!photo || !analysis || !result) return;
+    if (!photo || !analysis || !selection) return;
     await run(visionPending ? "正在分析画面" : "正在匹配馆藏", async () => {
       let reservation: string | null = null;
       try {
@@ -693,7 +812,7 @@ export default function Studio() {
         // A later vision response may reorder the suggestions. Respect an
         // explicit reference for this request and subsequent redraws.
         const m =
-            pinned ?? (a === analysis ? result : await recommend(a)).match,
+            pinned ?? (a === analysis ? selection : (await recommend(a)).match),
           ref = workById(m.id);
         const subjects = drawingTags(a);
         let blob: Blob;
@@ -1195,6 +1314,27 @@ export default function Studio() {
                   <ArrowRight size={15} />
                 </button>
               </div>
+              {current?.error && (
+                <div className="recommendation-error" role="alert">
+                  <span>
+                    {current.error}。
+                    {pinned
+                      ? "保留了指定原作。"
+                      : result
+                        ? "暂用上次的匹配。"
+                        : ""}
+                  </span>
+                  <button
+                    onClick={() => {
+                      if (error === current.error) setError("");
+                      setRecommendation({ ...current, error: undefined });
+                      setRetry((n) => n + 1);
+                    }}
+                  >
+                    重试匹配
+                  </button>
+                </div>
+              )}
               <label>
                 照片题材
                 <select
@@ -1261,9 +1401,10 @@ export default function Studio() {
                       setStyle(next);
                     }}
                   />
-                  {result && (
+                  {selection && (
                     <References
-                      result={result}
+                      selected={selection}
+                      candidates={result?.candidates}
                       works={catalog.works}
                       pinned={pinned}
                       select={setPinned}
@@ -1287,7 +1428,7 @@ export default function Studio() {
                   </label>
                   <button
                     className="primary full"
-                    disabled={!result}
+                    disabled={!selection}
                     id="paint-submit"
                     onClick={paint}
                   >
@@ -1332,7 +1473,7 @@ export default function Studio() {
                   <div className="kit-row">
                     <span>含原照副本与重绘指令</span>
                     <button
-                      disabled={!result}
+                      disabled={!selection}
                       onClick={exportKit}
                       title="下载原照副本、可用的参考画和重绘指令，供其他绘图工具使用。不会调用云端。"
                     >

@@ -83,12 +83,55 @@ class Matching(unittest.TestCase):
             self.assertEqual(len({item["id"] for item in choices}), n)
             if n:
                 self.assertEqual(r["match"], choices[0])
+                self.assertIn(choices[0]["basis"], ("内容", "局部"))
+                self.assertEqual(
+                    [m["basis"] for m in choices[1:]], ["构图", "意境"][: n - 1]
+                )
+                self.assertIn("明暗分布", choices[1]["reason"])
+                if n == 3:
+                    self.assertIn("色彩冷暖", choices[2]["reason"])
                 for item in choices:
                     self.assertTrue(
                         compatible(style, main.reference(item["id"], item["style"]))
                     )
             else:
                 self.assertIsNone(r["match"]["id"])
+
+    def test_shortlist_retains_content_and_diversifies_close_choices(self):
+        def candidate(key, author, score, layout, mood, aligned=True):
+            return matching.Candidate(
+                score, {"id": key}, author, aligned, layout, mood, "题材接近"
+            )
+
+        rows = [
+            candidate(1, "A", 10, 0.1, 0.1),
+            candidate(2, "A", 9.9, 0.9, 0.8),
+            candidate(3, "B", 9.8, 0.8, 0.1),
+            candidate(4, "C", 9.7, 0.1, 0.9),
+            candidate(5, "D", 9.6, 1, 1, False),
+            candidate(6, "E", 8, 1, 1),
+        ]
+        result = matching.shortlist(list(reversed(rows)))
+        self.assertEqual([m["id"] for _, m in result], [1, 3, 4, 2, 5, 6])
+        # Artist diversity is a preference, never a reason to discard
+        # strong candidates or promote another subject.
+        small = matching.shortlist([rows[0], rows[1], rows[4], rows[5]])
+        self.assertEqual([m["id"] for _, m in small[:2]], [1, 2])
+
+    def test_layout_and_atmosphere_measure_different_properties(self):
+        original = {
+            "values": [110] * 16,
+            "lines": [80] * 4 + [0] * 12,
+            "colors": [150, 100, 75] * 9,
+        }
+        bottom = {**original, "lines": original["lines"][::-1]}
+        cool = {**original, "colors": [75, 100, 150] * 9}
+        self.assertNotEqual(
+            matching.composition(original), matching.composition(bottom)
+        )
+        self.assertEqual(matching.atmosphere(original), matching.atmosphere(bottom))
+        self.assertEqual(matching.composition(original), matching.composition(cool))
+        self.assertNotEqual(matching.atmosphere(original), matching.atmosphere(cool))
 
     def test_prototypes_exclude_evaluation_rows(self):
         from tests.build_scene_centers import build as prototypes
@@ -236,6 +279,16 @@ class Matching(unittest.TestCase):
         expected = json.loads((folder / "art-topics.json").read_text("utf8"))
         features = json.loads((folder / "scene-features.json").read_text("utf8"))
         self.assertEqual(len({r[4] for r in dataset}), 100)
+        extra = json.loads((folder / "extra-scenes.json").read_text("utf8"))
+        self.assertEqual(len(extra), 24)
+        for index in (3, 4):
+            self.assertEqual(
+                len({r[index] for r in dataset + [x[0] for x in extra]}), 124
+            )
+        for row, ids in extra:
+            self.assertEqual(row[0], "extra")
+            self.assertEqual(len(set(ids)), 5)
+            self.assertTrue(all(str(key) in expected for key in ids))
         legacy = json.loads((folder / "legacy-ranking.json").read_text("utf8"))
         self.assertEqual(set(features), set(legacy))
         self.assertLessEqual(len({key for ids in legacy.values() for key in ids}), 42)

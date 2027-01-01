@@ -64,6 +64,17 @@ try {
         ),
       ids,
     );
+    assert.deepEqual(
+      await buttons
+        .locator(".reference-image")
+        .evaluateAll((images) => images.map((im) => im.dataset.basis)),
+      candidates.map((m) => m.basis),
+    );
+    assert.ok(["内容", "局部"].includes(match.basis));
+    assert.deepEqual(
+      candidates.slice(1).map((m) => m.basis),
+      ["构图", "意境"],
+    );
     const position = ids.findIndex((id) => labels[id].includes(label)) + 1;
     rows.push([category, slug, query.scene || "仅光色", ...ids, position]);
     await page.getByRole("button", { name: "返回首页", exact: true }).click();

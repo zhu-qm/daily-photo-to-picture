@@ -1,4 +1,5 @@
 import { chromium } from "playwright-core";
+import { verifyRecovery } from "./recovery.mjs";
 import { verifyFeedback } from "./feedback.mjs";
 import { verifyFocus } from "./focus.mjs";
 import { verifyGallery } from "./gallery.mjs";
@@ -444,6 +445,7 @@ try {
   await verifyPainting(browser, base, dir);
   await verifyGallery(browser, base, dir);
   await verifyFocus(browser, base, dir);
+  await verifyRecovery(browser, base);
   await verifyFeedback(browser, base, dir);
 } catch (e) {
   await page

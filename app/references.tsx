@@ -1,25 +1,26 @@
 import { ArrowRight, Check } from "lucide-react";
-import type { Artwork, Match, Result } from "./studio";
+import type { Artwork, Match } from "./studio";
 
 export function References({
-  result,
+  selected,
+  candidates,
   works,
   pinned,
   select,
   detail,
   painted,
 }: {
-  result: Result;
+  selected: Match;
+  candidates?: Match[];
   works: Artwork[];
   pinned?: Match;
   select: (match?: Match) => void;
   detail: (work: Artwork, reason: string) => void;
   painted?: Match;
 }) {
-  const selected = pinned ?? result.match;
   const current = works.find((w) => w.id === selected.id);
-  if (!current) return <p className="no-reference">{result.match.reason}</p>;
-  const suggested = result.candidates ?? [result.match];
+  if (!current) return <p className="no-reference">{selected.reason}</p>;
+  const suggested = candidates ?? [selected];
   // A later analysis may have moved the chosen work out of the top three.
   const options =
     pinned && !suggested.some((m) => m.id === pinned.id)
@@ -46,7 +47,14 @@ export function References({
             const work = works.find((w) => w.id === m.id);
             if (!work) return null;
             const active = current.id === work.id;
-            const label = "选择参考原作《" + work.title + "》 · " + work.author;
+            const basis =
+              active && pinned && !suggested.includes(m) ? "已选" : m.basis;
+            const label =
+              "选择参考原作《" +
+              work.title +
+              "》 · " +
+              work.author +
+              (basis ? " · " + basis : "");
             return (
               <button
                 key={work.id}
@@ -55,7 +63,7 @@ export function References({
                 title={label}
                 onClick={() => select(m)}
               >
-                <span className="reference-image">
+                <span className="reference-image" data-basis={basis}>
                   <img src={work.src} alt="" />
                   {active && (
                     <span>

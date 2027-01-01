@@ -54,32 +54,33 @@ const analysis = z.object({
   }),
 });
 const control = z.int().min(0).max(100);
+const controls = z.object({
+  expression: control,
+  fidelity: control,
+  feedback: z
+    .array(z.enum(feedbackKeys))
+    .max(feedbackKeys.length)
+    .refine((keys) => new Set(keys).size === keys.length)
+    .optional(),
+});
+const match = z.object({
+  id: z.int().positive().nullable(),
+  style: name,
+  reason: name,
+  palette,
+  basis: z.enum(["内容", "构图", "意境", "局部"]).optional(),
+});
 const painting = z.object({
   focus: z.tuple([unit, unit]).optional(),
   region,
   versionId: entryId.optional(),
-  controls: z
-    .object({
-      expression: control,
-      fidelity: control,
-      feedback: z
-        .array(z.enum(feedbackKeys))
-        .max(feedbackKeys.length)
-        .refine((keys) => new Set(keys).size === keys.length)
-        .optional(),
-    })
-    .optional(),
+  controls: controls.optional(),
   image: name,
   aligned: z.boolean().optional(),
   pinned: z.boolean().optional(),
   model: name,
   style: name,
-  match: z.object({
-    id: z.int().positive().nullable(),
-    style: name,
-    reason: name,
-    palette,
-  }),
+  match,
   guide: z
     .object({
       palette: palette.min(3),
@@ -97,6 +98,14 @@ const savedEntry = z.object({
   mode: z.enum(["paint", "poster"]),
   subject: name,
   analysis: analysis.optional(),
+  analyses: z
+    .object({
+      local: analysis.optional(),
+      deepseek: analysis.optional(),
+      openai: analysis.optional(),
+    })
+    .optional(),
+  draft: z.object({ pinned: match.optional(), controls, region }).optional(),
   language: z.enum(["auto", "zh", "ja", "en", "fr", "none"]),
   frame: z.object({
     fit: z.enum(["contain", "cover"]),
@@ -143,6 +152,25 @@ function validate(doc: z.infer<typeof manifest>, catalog: Catalog) {
       entry.style === "auto" ||
         catalog.styles.some((s) => s.id === entry.style),
     );
+    if (entry.analyses) {
+      for (const [provider, a] of Object.entries(entry.analyses))
+        check(!a || a.provider === provider);
+    }
+    if (entry.draft) {
+      check(!entry.paint);
+      const picked = entry.draft.pinned;
+      if (picked) {
+        const original = catalog.works.find((w) => w.id === picked.id);
+        check(
+          original &&
+            (entry.style === "auto" ? original.style : entry.style) ===
+              picked.style &&
+            (picked.style === original.style ||
+              (picked.style === "impasto" &&
+                ["post", "impression"].includes(original.style))),
+        );
+      }
+    }
     if (entry.paint) {
       const style = entry.paint.match.style;
       check(

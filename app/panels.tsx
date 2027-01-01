@@ -145,6 +145,9 @@ export function Detail({
             {work.movement} · {work.date}
           </span>
           <p className="foreign">{work.original}</p>
+          {work.technique && (
+            <p className="subdued">原作媒材 · {work.technique}</p>
+          )}
           {reason && (
             <>
               <h3>为什么匹配这幅画</h3>
@@ -187,7 +190,7 @@ export function SelectProvider({
       onChange={(e) => onChange(e.target.value as Provider)}
     >
       <option value="local">
-        {role === "image" ? "本地画笔 · 预览" : "本地光色分析"}
+        {role === "image" ? "本地画笔 · 预览" : "本地题材与光色"}
       </option>
       {settings &&
         cloudProviders.map((id) => (

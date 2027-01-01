@@ -104,7 +104,9 @@ class Studio(unittest.TestCase):
 
     def test_independence_and_language(self):
         r = self.recommendation(subject="湖光山色")
-        self.assertEqual(r["match"]["id"], 131335)
+        self.assertEqual(r["match"]["id"], 132366)  # Homer's Mink Lake
+        ink = self.recommendation(subject="湖光山色", style="ink")
+        self.assertEqual(ink["match"]["id"], 131335)
         self.assertEqual(r["poems"][0], "autumn")
         self.assertEqual(
             self.recommendation(subject="湖光山色", style="baroque")["poems"],

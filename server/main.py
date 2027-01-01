@@ -15,6 +15,7 @@ from zipfile import ZipFile
 
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
@@ -22,7 +23,16 @@ from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from . import providers
 from .catalog import ROOT, STYLES, catalog_db, compatible
-from .matching import SUBJECTS, WORDS, local_focus, local_tags, match, sanitized, visual
+from .matching import (
+    SUBJECTS,
+    WORDS,
+    candidates,
+    local_focus,
+    local_tags,
+    match,
+    sanitized,
+    visual,
+)
 from .painting import (
     DEFAULT_CONTROLS,
     MEDIA,
@@ -33,9 +43,12 @@ from .painting import (
     repaint_prompt,
 )
 from .poems import POEMS, select_poems
+from .scenes import identify
 
 load_dotenv(ROOT / ".env", encoding="utf-8-sig")
 db = catalog_db(POEMS, visual)
+# The shipped collection does not change while serving requests.
+collection = candidates(db)
 # The in-memory catalog uses one SQLite connection across request threads.
 catalog_lock = Lock()
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -218,8 +231,7 @@ def settings():
 
 @app.get("/api/catalog")
 def catalog():
-    with catalog_lock:
-        works = [json.loads(r[0]) for r in db.execute("SELECT info FROM works")]
+    works = [work for work, _ in collection]
     return {
         "works": works,
         "styles": [
@@ -260,7 +272,13 @@ async def analyze(
     v = visual(im)
     tags, focus = [], None
     model = "本地光色与构图"
-    if provider != "local":
+    scene = None
+    if provider == "local":
+        scene = await run_in_threadpool(identify, im, v)
+        if scene:
+            model = "本地题材与光色"
+            tags = SUBJECTS[scene].split()
+    else:
         cfg = providers.selected(provider)
         reservation = None
         if paint_provider:
@@ -279,6 +297,7 @@ async def analyze(
     return {
         "features": v,
         "tags": list(dict.fromkeys(tags + local_tags(v))),
+        "scene": scene,
         "focus": focus or local_focus(im),
         "model": model,
         "provider": provider,
@@ -295,6 +314,7 @@ class Query(BaseModel):
     features: Features
     tags: list[str] = Field(max_length=25)
     subject: str = ""
+    scene: str | None = None
     style: str = "auto"
     language: Literal["auto", "zh", "ja", "en", "fr", "none"] = "auto"
 
@@ -308,11 +328,15 @@ def recommend(query: Query):
         tags = set(SUBJECTS.get(query.subject, "").split()).union(
             tags.intersection(("宁静", "明亮", "暖光", "暗调", "清冷", "蓝色"))
         )
+    matched = match(
+        collection,
+        query.features.model_dump(),
+        tags,
+        query.style,
+        query.subject or query.scene or "",
+    )
     with catalog_lock:
-        return {
-            "match": match(db, query.features.model_dump(), tags, query.style),
-            **select_poems(db, tags, query.language),
-        }
+        return {"match": matched, **select_poems(db, tags, query.language)}
 
 
 def reference(work_id, style):

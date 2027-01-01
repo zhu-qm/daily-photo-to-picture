@@ -32,9 +32,9 @@
 
 没有出图 API 时，可点「下载重绘素材」。解压后按编号把 `01-photo.jpg` 和可用的 `02-reference.jpg` 交给支持参考图的绘图工具，再粘贴 `prompt.txt`。压缩包由个人站点在内存里生成，使用当前匹配结果，不触发云端分析或重绘。包中含照片副本，请自行保管。
 
-- **画面分析**可独立选择本地、DeepSeek 或 OpenAI。个人站点的本地分析提取分区色彩、明暗与纹理。为改善内容匹配，可以手选照片题材或使用云端识别。
+- **画面分析**可独立选择本地、DeepSeek 或 OpenAI。本地模式用随项目提供的约 3.7 MB 模型推断题材，再比较分区色彩、明暗和纹理。题材栏显示推断结果，判断不清时沿用光色与构图。手选题材优先。此过程只在自部署的服务上运行，不消耗云端额度。
 - **整幅重绘**请配置 `OPENAI_API_KEY`，重启后端，在「绘制方式」选「OpenAI 整幅重绘」。可配合本地或 DeepSeek 分析。调用前请确认照片可以交给所选服务。如果返回图和照片在两个尺度下的纹理几乎完全相同，工作室会提示可能只调了色并保留上一版，不自动重试。服务商仍可能计费。此检查可能漏判或误判，无法衡量艺术质量。
-- **名画库**内置 42 幅有明确来源的开放馆藏图。自动模式在全库内比较，手选画风时限定范围。复古未来暂时仅使用流派说明。匹配详情标出局部相似的情况。切换画风始终从原照生成。厚涂油画从印象派和后印象派油画中匹配。钢笔速写借鉴历史笔墨作品的线条组织，实际原作的材料详见馆方记录。
+- **名画库**内置 200 幅有明确来源的开放馆藏图。自动模式在全库内比较，手选画风时限定范围。复古未来暂时仅使用流派说明。匹配详情标出局部相似的情况。切换画风始终从原照生成。厚涂油画从印象派和后印象派油画中匹配。钢笔速写借鉴历史笔墨作品的线条组织，实际原作的材料详见馆方记录。可查看[新旧匹配对照](docs/matching.jpg)和[100 张照片的评测方法与结果](docs/matching.md)。
 - **诗歌库**包含中文、英语、法语和日语共 22 条有出处的选段。可以切换自动题字的语种，在工作室查看原文和来源。
 - **三个主题**为暖白画廊、松墨书房和印象派。主题不改变成品、匹配记录和导出结果。
 
@@ -114,7 +114,7 @@ docker compose down
 1. 如果项目里还没有 `.env`，复制 `.env.example` 为 `.env`。保留原有配置文件，切勿提交密钥、包含密钥的截图或网络记录。
 2. 使用 DeepSeek 时只需在 `.env` 的 `DEEPSEEK_API_KEY=` 后填写自己的 [DeepSeek API Key](https://platform.deepseek.com/api_keys)。保留 `DEEPSEEK_MODEL=deepseek-flash`。也可以单独或同时配置 `OPENAI_API_KEY`。旧版其他服务的密钥不会用于 DeepSeek。
 3. 重启服务，刷新浏览器，在右上角齿轮中选择分析、转绘模型。已配置只表示服务读到了密钥。密钥权限和模型可用性会在实际调用时确认。
-4. 只用 DeepSeek 时，把「画面分析」和「艺术转绘」均设为 DeepSeek。上传先在个人站点分析光色。初次点击「DeepSeek 指导习作」会先请求一次场景分析，再请求一次画法建议。使用已分析的照片改换画风，通常只新增一次画法请求。若只想用模型匹配诗句，可在海报页单独点选分析。失效的旧服务选项回到本地模式，请在设置中重新选择。模型失败不会自动请求其他服务商。
+4. 只用 DeepSeek 时，把「画面分析」和「艺术转绘」均设为 DeepSeek。上传先在个人站点分析题材与光色。初次点击「DeepSeek 指导习作」会先请求一次场景分析，再请求一次画法建议。使用已分析的照片改换画风，通常只新增一次画法请求。若只想用模型匹配诗句，可在海报页单独点选分析。失效的旧服务选项回到本地模式，请在设置中重新选择。模型失败不会自动请求其他服务商。
 
 | 服务 | 默认分析模型 | 转绘方式 | 转绘请求 |
 | --- | --- | --- | --- |
@@ -136,8 +136,8 @@ docker compose down
 前端使用 Next.js 静态导出、TypeScript 和 CSS，后端 FastAPI 同源托管导出目录。更新前端后重新运行 `npm run build`。更新 Python 模块或 .env 后重启后端。打开网站时如出现 404，请确认先完成构建再启动服务。不要直接双击导出的 HTML。
 
 - `app/page.tsx` 负责工作台，`app/creation.ts` 管理生成请求和额度预留，`app/controls.tsx` 提供画法、取景与题字控件，`app/feedback.tsx` 提供重绘调整、评画与版本对比，`app/focus.tsx` 提供主体框选，`app/composition.ts` 归并明暗和色块，`app/pigment.ts` 和 `app/drawing.ts` 负责本地绘画，`app/vignette.ts` 负责从画作提炼插画，`app/render.ts` 负责海报排版，`app/studio.ts` 管理 IndexedDB。`server/painting.py` 按画家的用笔、媒材和原照比例准备整幅重绘指令。
-- `server/sources.json` 包含馆藏编号、原题、机构链接、许可与图像地址。`server/catalog.py` 保存画法笔记及画家简介，服务启动时自动将图像特征与诗歌索引构建到内存 SQLite 中。扩展时放入有使用依据的 JPG，按相同编号增加来源与笔记，运行测试并重建前端。
-- `server/poems.py` 保存原文、出处和匹配标签，`server/matching.py` 负责规则排序，`server/providers.py` 管理两家云端服务。
+- `server/sources.json` 包含馆藏编号、原题、机构链接、许可与图像地址。`server/catalog.py` 和 `server/curation.json` 保存画法笔记及画家简介。启动时按图像内容读取 `server/art-features.json`，缺少特征时现场计算。参见[扩充馆藏与检查匹配](docs/maintenance.md#扩充馆藏与检查匹配)。
+- `server/poems.py` 保存原文、出处和匹配标签，`server/scenes.py` 做本地题材推断，`server/matching.py` 负责规则排序，`server/providers.py` 管理两家云端服务。
 - 安装依赖后在已激活的虚拟环境中运行 `python -m unittest discover -s tests -v`，以及 `npm run typecheck`。运行网站后用 `npm run test:ui` 进行真实浏览器测试，必要时设置 CHROME_PATH 和 STUDIO_URL。浏览器测试覆盖本地绘制、素材导出和模拟的 DeepSeek 与 OpenAI 响应，测试不调用付费服务。运行 `node tests/style-audit.mjs` 可重新输出 39 组本地转绘与插画，详见[逐风格检查](docs/style-audit.md)。
 - [验证范围及云端画质评测方案](docs/verification.md) 记录已验证的能力和待实测的边界。
 

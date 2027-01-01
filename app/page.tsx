@@ -291,6 +291,7 @@ export default function Studio() {
     const query = {
       features: a.features,
       tags: a.tags,
+      scene: a.scene,
       subject,
       style,
       language,
@@ -1187,7 +1188,7 @@ export default function Studio() {
                 >
                   <option value="">
                     {analysis?.provider === "local"
-                      ? "自动 · 仅光色与构图"
+                      ? "自动 · " + (analysis.scene || "光色与构图")
                       : "自动 · 智能识别"}
                   </option>
                   {catalog.subjects.map((s) => (

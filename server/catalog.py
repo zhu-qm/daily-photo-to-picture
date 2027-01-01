@@ -1,11 +1,13 @@
 """Curator notes and style recipes, keyed by stable museum object numbers."""
 
+import hashlib
 import json
 import sqlite3
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ART = ROOT / "public" / "art"
+INDEX = ROOT / "server" / "art-features.json"
 # name, display artwork, default treatment
 STYLES = {
     "impression": (
@@ -69,7 +71,12 @@ STYLES = {
 def compatible(style, work):
     """A painting may supply a technique as well as a historical movement."""
     if style == "impasto":
-        return work["style"] in ("impression", "post") and work["type"] != "Drawing"
+        if work["style"] not in ("impression", "post"):
+            return False
+        # New records carry the actual medium, including pastels and prints.
+        if "technique" in work:
+            return work["type"] == "Painting" and "oil" in work["technique"].lower()
+        return work["type"] != "Drawing"
     return style in ("auto", work["style"])
 
 
@@ -477,6 +484,19 @@ NOTES = {
         "以细小亮点刻画食材肌理，暖褐暗面区分相邻物件。",
     ),
 }
+
+
+# Editorial metadata is separate from the museum's record and license.
+def _extend_catalog():
+    curated = json.loads((ROOT / "server/curation.json").read_text("utf-8"))
+    notes = {int(k): tuple(v) for k, v in curated["notes"].items()}
+    if AUTHORS.keys() & curated["authors"].keys() or NOTES.keys() & notes.keys():
+        raise ValueError("馆藏或作者编号重复")
+    AUTHORS.update(curated["authors"])
+    NOTES.update(notes)
+
+
+_extend_catalog()
 EXTRA = {"post": "后印象派", "modern": "现代艺术"}
 
 
@@ -491,7 +511,8 @@ def artworks():
             "original": item["title"],
             "title": title,
             "style": style,
-            "movement": EXTRA.get(style) or STYLES[style][0],
+            "movement": (EXTRA.get(style) or STYLES[style][0])
+            + ("技法参考" if "technique" in item else ""),
             "tags": tags.split(),
             "brush": brush,
             "author": name,
@@ -511,8 +532,12 @@ def catalog_db(poems, feature):
         "CREATE TABLE works (id INTEGER PRIMARY KEY, style TEXT, info TEXT, visual TEXT)"
     )
     db.execute("CREATE TABLE poems (id TEXT PRIMARY KEY, lang TEXT, info TEXT)")
+    # Look up only exact image bytes. Missing or new art works even before
+    # rebuilding the index, at the cost of one image decode.
+    index = json.loads(INDEX.read_text("utf8")) if INDEX.exists() else {}
     for work in artworks():
-        v = feature(ART / f"{work['id']}.jpg")
+        path = ART / f"{work['id']}.jpg"
+        v = index.get(hashlib.sha256(path.read_bytes()).hexdigest()) or feature(path)
         db.execute(
             "INSERT INTO works VALUES (?,?,?,?)",
             (work["id"], work["style"], json.dumps(work), json.dumps(v)),

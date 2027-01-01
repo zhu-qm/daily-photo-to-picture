@@ -4,11 +4,17 @@
 
 ## 馆藏图像
 
-42 幅作品来自[克利夫兰艺术博物馆开放馆藏](https://www.clevelandart.org/open-access)与[大都会艺术博物馆开放馆藏](https://www.metmuseum.org/hubs/open-access)。前者只选取 share_license_status 标注 CC0 的记录，后者只选取 isPublicDomain 为真且带公开图像的记录。
+200 幅作品分别来自[克利夫兰艺术博物馆开放馆藏](https://www.clevelandart.org/open-access)（182 幅）与[大都会艺术博物馆开放馆藏](https://www.metmuseum.org/hubs/open-access)（18 幅）。前者只选取 share_license_status 标注 CC0 的记录，后者只选取 isPublicDomain 为真且带公开图像的记录。
 
 每个 `public/art/编号.jpg` 对应 [server/sources.json](server/sources.json) 中的同一编号。清单保存原文题名、作者、年代、作品类型或媒材、馆方记录、实际图片来源和许可。页面展示的中文标题为本项目译名。画家简介和笔触笔记为本项目整理的简述，画作详情链接到馆方记录。馆方未为本项目背书。
 
 `bauhaus.svg`、`retro.svg` 是本项目的风格示意插画。图标、纸纹和主题装饰与参考原作分开管理。
+
+新增 158 件的原始媒材与来源取自[克利夫兰艺术博物馆开放接口](https://openaccess-api.clevelandart.org/)，清单保存馆方 web 版文件的 SHA-256。新增记录的“技法参考”说明工作室借鉴的画法，艺术家归属与原作媒材以馆方记录为准。
+
+## 本地题材模型
+
+`server/models/mobilenetv2-12-int8.onnx` 来自 [ONNX Model Zoo 的 MobileNet V2](https://github.com/onnx/models/tree/main/validated/vision/classification/mobilenet)。保留原始量化模型及 [Apache 2.0 许可](server/models/LICENSE)，未重新训练。SHA-256 为 `cc028fe6cae7bc11a4ff53cfc9b79c920e8be65ce33a904ec3e2a8f66d77f95f`。项目在推断后将类别归到题材，并依据画面明暗做补充判断。
 
 ## 测试及示例照片
 
@@ -23,6 +29,8 @@
 | portrait.jpg | [人像测试](https://images.unsplash.com/photo-1534528741775-53994a69daeb) |
 | food.jpg | [餐食测试](https://images.unsplash.com/photo-1512621776951-a57141f2eefd) |
 | architecture.jpg | [建筑测试](https://images.unsplash.com/photo-1487958449943-2429e8be8625) |
+
+[匹配对照图](docs/matching.jpg)并排展示上述四张已有样片及清单中的参考原作。[评测清单](tests/scenes.json)列出 Unsplash 照片编号与测试副本的 SHA-256。[评测脚本](tests/evaluate_matching.py)包含对应访问地址和缩图参数。仓库只增加测试特征、标签与排名，不额外分发这批测试照片。
 
 [本地习作对照图](docs/styles.jpg) 使用项目自带的湖景示例和工作室逐项导出的本地画作。[城市暮色](public/samples/street-impasto.png) 采用 `street.jpg` 和[单独的创作指令](docs/impasto-prompt.txt)，由内置图像生成工具制作，保留用于比对测试。
 

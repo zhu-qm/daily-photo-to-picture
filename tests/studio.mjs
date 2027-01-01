@@ -151,6 +151,11 @@ try {
   await click("完成");
   await click("示例 · 湖光山色");
   await ready();
+  await page.locator(".match").getByText("阿迪朗达克的明克湖").waitFor();
+  await page
+    .locator(".style-list button")
+    .filter({ hasText: "中式水墨" })
+    .click();
   await page.locator(".match").getByText("江南春霭").waitFor();
   await click("绘制本地习作");
   await ready();

@@ -28,6 +28,7 @@ export type Artwork = {
   author: string;
   artist: string;
   museum: string;
+  technique?: string;
   date: string;
   link: string;
   src: string;
@@ -56,6 +57,7 @@ export type Analysis = {
   model: string;
   features: Record<string, unknown>;
   tags: string[];
+  scene?: string | null;
   focus: [number, number];
 };
 export type Match = {

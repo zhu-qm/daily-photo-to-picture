@@ -39,6 +39,7 @@ const analysis = z.object({
   provider: z.enum(["local", "openai", "deepseek", "qwen"]),
   model: name,
   tags: z.array(name).max(25),
+  scene: name.nullish(),
   focus: z.tuple([unit, unit]),
   features: z.object({
     colors: z.array(channel).length(27),
